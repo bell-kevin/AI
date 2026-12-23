@@ -520,7 +520,7 @@ class ChatBot {
       // Every weight file has to be there; a half-finished download waits too.
       const { records } = await (await cache.match(listUrl)).json();
       const saved = records.every((record) => urls.has(new URL(record.dataPath, listUrl).href));
-      if (saved) this.loadEngine().catch(() => {});
+      if (saved) this.loadEngine({ onlySaved: true }).catch(() => {});
     } catch (err) {
       console.warn('Could not check for a saved model', err);
     }
@@ -815,8 +815,13 @@ class ChatBot {
     return text.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim();
   }
 
-  loadEngine() {
+  // onlySaved: when the page loads the model on its own at page open, it uses
+  // only models already saved on the device and never starts a download. A
+  // question from the visitor lifts that, even while that load is running.
+  loadEngine({ onlySaved = false } = {}) {
+    if (!onlySaved) this.onlySaved = false;
     if (this.enginePromise) return this.enginePromise;
+    this.onlySaved = onlySaved;
 
     this.enginePromise = (async () => {
       if (!navigator.gpu) {
@@ -863,12 +868,13 @@ class ChatBot {
         // Without a usable GPU the smaller model won't load either. Anything
         // else, a download that keeps failing included, is worth trying the
         // smaller model for: it is under half the size and may already be saved.
-        if (isNoGpuError(lastError)) break;
+        if (isNoGpuError(lastError) || (lastError && lastError.notSaved)) break;
         // The model's files are saved but it couldn't run here, likely for lack
         // of graphics memory. Remember that, so later visits don't download it
         // again only to fail the same way.
         if (
           model === MODELS.large &&
+          !lastError.notSaved &&
           !isNetworkError(lastError) &&
           !isStorageError(lastError)
         ) {
@@ -915,6 +921,13 @@ class ChatBot {
     const attempt = ++this.loadAttempt;
     const appConfig = { ...webllm.prebuiltAppConfig, cacheBackend };
     const cached = await webllm.hasModelInCache(model.id, appConfig).catch(() => false);
+    if (this.onlySaved && !cached) {
+      // Loading on its own at page open: a model that isn't saved waits for
+      // the visitor instead of being downloaded.
+      const err = new Error(`${model.label} isn't saved on this device`);
+      err.notSaved = true;
+      throw err;
+    }
     const start = describeProgress(null, model, cached);
     this.setStatus(start.text, start.progress);
 

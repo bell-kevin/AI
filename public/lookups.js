@@ -139,9 +139,14 @@ function unitName(label, value) {
   return label.replace(/^degrees/, 'degree').replace(/(inch)es$/, '$1').replace(/s$/, '');
 }
 
+// About 4 significant digits, so small values stay visible ("0.000001
+// kilometers"), and very small ones use powers of ten.
 function roundNice(value) {
-  const rounded = Math.abs(value) >= 100 ? Math.round(value * 10) / 10 : Number(value.toPrecision(4));
-  return rounded.toLocaleString('en-US', { maximumFractionDigits: 4 });
+  const size = Math.abs(value);
+  if (size === 0) return '0';
+  if (size >= 100) return (Math.round(value * 10) / 10).toLocaleString('en-US', { maximumFractionDigits: 1 });
+  if (size >= 1e-6) return value.toLocaleString('en-US', { maximumSignificantDigits: 4 });
+  return value.toExponential(3).replace(/\.?0+e/, 'e');
 }
 
 // ---------- Math ----------
