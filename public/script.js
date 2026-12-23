@@ -16,7 +16,7 @@ const SYSTEM_PROMPT =
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
 // Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-23s';
+const ASSET_VERSION = '2026-12-23t';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
@@ -33,6 +33,14 @@ const ON_PHONE =
   /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent || '') ||
   (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
 const HISTORY_BUDGET = ON_PHONE ? 2500 : HISTORY_CHAR_BUDGET;
+// Android apps that show web pages in a built-in browser view (DuckDuckGo
+// and most in-app browsers) run the page's graphics work on the app's own
+// screen thread, unlike Chrome, which keeps it in a separate process. There
+// the 2B model kept the app busy long enough for Android to say it wasn't
+// responding, so these get the smaller model, which does far less work per word.
+const IN_APP_BROWSER = /Android/i.test(navigator.userAgent || '') && /; wv\)|DuckDuckGo\//i.test(navigator.userAgent || '');
+const MODEL_ORDER = IN_APP_BROWSER ? ['small', 'large'] : ['large', 'small'];
+const modelsInOrder = () => MODEL_ORDER.map((key) => MODELS[key]);
 const MAX_REPLY_TOKENS = ON_PHONE ? 400 : 1024;
 const NO_WEBGPU_MESSAGE =
   'This chatbot runs the AI right in your browser, and it needs a browser with WebGPU ' +
@@ -802,7 +810,7 @@ class ChatBot {
     try {
       if (!navigator.gpu || typeof caches === 'undefined' || !(await caches.has('webllm/model'))) return;
       const skipped = skippedModelId();
-      const first = [MODELS.large, MODELS.small].find((m) => m.id !== skipped);
+      const first = modelsInOrder().find((m) => m.id !== skipped);
       const cache = await caches.open('webllm/model');
       const urls = new Set((await cache.keys()).map((r) => r.url));
       const listUrl = [...urls].find((url) => url.includes(first.id) && url.endsWith('tensor-cache.json'));
@@ -1167,7 +1175,7 @@ class ChatBot {
       const webllm = await import(WEBLLM_URL);
       // Skip a model that downloaded but couldn't run here recently.
       const skipped = skippedModelId();
-      const models = [MODELS.large, MODELS.small].filter((m) => m.id !== skipped);
+      const models = modelsInOrder().filter((m) => m.id !== skipped);
 
       // Try each model with the browser's Cache API first. If the browser runs
       // out of room for it there, try again with IndexedDB, which some
@@ -1321,7 +1329,12 @@ class ChatBot {
       this.model = model;
       this.worker = worker;
       this.cacheBackend = cacheBackend;
-      this.setStatus(`Running ${model.label} in your browser`, null);
+      this.setStatus(
+        IN_APP_BROWSER && model === MODELS.small
+          ? `Running ${model.label} in your browser (Chrome runs the larger 2B)`
+          : `Running ${model.label} in your browser`,
+        null
+      );
       // Ask the browser to keep the saved model when it's short on space.
       // Browsers that don't offer this, or say no, just carry on as before.
       if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
@@ -1344,7 +1357,7 @@ class ChatBot {
   // download, so the next visit can finish the 2B instead of starting over.
   async cleanUpModelFiles(webllm, model, cacheBackend) {
     const keep = [model];
-    const standingIn = model === MODELS.small && skippedModelId() !== MODELS.large.id;
+    const standingIn = model === MODELS.small && skippedModelId() !== MODELS.large.id && !IN_APP_BROWSER;
     if (standingIn) keep.push(MODELS.large);
     const removed = await removeUnusedModelFiles(webllm, keep, cacheBackend);
     if (removed) console.info(`Removed ${formatBytes(removed)} of unused model files`);
