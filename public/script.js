@@ -34,11 +34,169 @@ function isNoGpuError(err) {
 }
 
 function isNetworkError(err) {
-  return /NetworkError|network error|Failed to fetch|Load failed|ERR_/i.test(errorText(err));
+  return (
+    (err && err.name === 'DownloadError') ||
+    /NetworkError|network error|Failed to fetch|Load failed|ERR_/i.test(errorText(err))
+  );
 }
 
 const NETWORK_RETRIES = 3;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// The model's weight files are downloaded here rather than by WebLLM. WebLLM
+// saves each file with the browser's Cache.add(), which reports nothing until a
+// whole file is done and starts a file over from zero if the connection drops.
+// The 2B's first file alone is 254 MB, so on a phone that meant a long silent
+// wait and a download that kept failing. Here each file comes in pieces that
+// can pick up where they stopped, with live progress, and is then saved where
+// WebLLM looks for it, so WebLLM finds everything already downloaded.
+const MODEL_CACHE_NAME = 'webllm/model';
+const PARALLEL_DOWNLOADS = 4;
+// Tries for one file in a row without any new bytes arriving.
+const FILE_RETRIES = 8;
+// Gather downloaded bytes into Blobs every 8 MB so the browser can keep them on
+// disk instead of in memory.
+const FLUSH_BYTES = 8 * 1024 * 1024;
+
+class DownloadError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'DownloadError';
+  }
+}
+
+function fileLabel(url) {
+  const { hostname, pathname } = new URL(url);
+  return `${pathname.split('/').pop()} from ${hostname}`;
+}
+
+// Same rule WebLLM uses to turn a model's address into its download folder.
+function modelBaseUrl(webllm, model) {
+  const record = webllm.prebuiltAppConfig.model_list.find((item) => item.model_id === model.id);
+  let url = record.model.endsWith('/') ? record.model : `${record.model}/`;
+  if (!/.+\/resolve\/.+\//.test(url)) url += 'resolve/main/';
+  return new URL(url).href;
+}
+
+// Download one file, resuming with a Range request after a dropped connection.
+async function downloadFile(url, expectedSize, onBytes) {
+  let parts = [];
+  let pending = [];
+  let pendingBytes = 0;
+  let received = 0;
+  let failuresInARow = 0;
+
+  const restart = () => {
+    onBytes(-received);
+    parts = [];
+    pending = [];
+    pendingBytes = 0;
+    received = 0;
+  };
+
+  for (;;) {
+    let response;
+    try {
+      response = await fetch(url, received ? { headers: { Range: `bytes=${received}-` } } : undefined);
+      if (received && response.status === 200) {
+        // The server sent the whole file instead of the rest of it.
+        restart();
+      } else if (!response.ok) {
+        throw new DownloadError(`HTTP ${response.status} for ${fileLabel(url)}`);
+      }
+      const reader = response.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        pending.push(value);
+        pendingBytes += value.length;
+        received += value.length;
+        failuresInARow = 0;
+        onBytes(value.length);
+        if (pendingBytes >= FLUSH_BYTES) {
+          parts.push(new Blob(pending));
+          pending = [];
+          pendingBytes = 0;
+        }
+      }
+      parts.push(new Blob(pending));
+      const blob = new Blob(parts);
+      if (expectedSize && blob.size !== expectedSize) {
+        restart();
+        throw new DownloadError(
+          `${fileLabel(url)} arrived as ${blob.size} bytes instead of ${expectedSize}`
+        );
+      }
+      return blob;
+    } catch (err) {
+      const status = response ? response.status : 0;
+      // A missing file or a refused request won't fix itself by trying again.
+      if (status >= 400 && status < 500 && status !== 408 && status !== 429) throw err;
+      failuresInARow++;
+      const where = `${fileLabel(url)} after ${Math.round(received / 1048576)} MB`;
+      console.warn(`Download of ${url} failed (try ${failuresInARow}, HTTP ${status || 'none'})`, err);
+      if (failuresInARow >= FILE_RETRIES) {
+        throw err instanceof DownloadError
+          ? err
+          : new DownloadError(`${errorText(err) || 'connection lost'} (${where})`);
+      }
+      await sleep(Math.min(1000 * 2 ** (failuresInARow - 1), 15000));
+    }
+  }
+}
+
+// Download every weight file of a model that isn't saved yet. onProgress gets
+// (bytes done, total bytes, retrying) as it goes.
+async function prefetchModel(webllm, model, onProgress) {
+  if (typeof caches === 'undefined') return;
+  const base = modelBaseUrl(webllm, model);
+  const cache = await caches.open(MODEL_CACHE_NAME);
+
+  const listUrl = new URL('tensor-cache.json', base).href;
+  let listResponse = await cache.match(listUrl);
+  if (!listResponse) {
+    const fresh = await fetch(listUrl);
+    if (!fresh.ok) throw new DownloadError(`HTTP ${fresh.status} for ${fileLabel(listUrl)}`);
+    await cache.put(listUrl, fresh.clone());
+    listResponse = fresh;
+  }
+  const records = (await listResponse.json()).records;
+  const files = records.map((record) => ({
+    url: new URL(record.dataPath, base).href,
+    size: record.nbytes,
+  }));
+
+  const saved = new Set((await cache.keys()).map((request) => request.url));
+  const missing = files.filter((file) => !saved.has(file.url));
+  if (!missing.length) return;
+
+  const total = files.reduce((sum, file) => sum + file.size, 0);
+  let done = files.filter((file) => saved.has(file.url)).reduce((sum, file) => sum + file.size, 0);
+  onProgress(done, total);
+
+  // Biggest files first, so the 254 MB one isn't left for last on its own.
+  const queue = [...missing].sort((a, b) => b.size - a.size);
+  let failed = false;
+  const worker = async () => {
+    while (queue.length && !failed) {
+      const file = queue.shift();
+      try {
+        const blob = await downloadFile(file.url, file.size, (bytes) => {
+          done += bytes;
+          onProgress(done, total);
+        });
+        await cache.put(
+          file.url,
+          new Response(blob, { headers: { 'Content-Type': 'application/octet-stream' } })
+        );
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: PARALLEL_DOWNLOADS }, worker));
+}
 
 // Turn WebLLM's progress text into something short and readable.
 function describeProgress(report, model, cached) {
@@ -376,23 +534,30 @@ class ChatBot {
         const isStorageRetry = cacheBackend === 'indexeddb';
         if (isStorageRetry && !isStorageError(lastError)) continue;
 
-        // A dropped connection on a big download is common on phones. Files
-        // that finished are already saved, so trying again picks up from
-        // there instead of starting over.
+        // The weight download already retries on its own (DownloadError), so
+        // these tries are for the few smaller files WebLLM still fetches.
+        // Files that finished are saved, so trying again picks up from there.
         for (let tryNumber = 1; tryNumber <= NETWORK_RETRIES; tryNumber++) {
           try {
             return await this.loadModel(webllm, model, cacheBackend);
           } catch (err) {
             lastError = err;
             console.warn(`Could not load ${model.id} (${cacheBackend}, try ${tryNumber})`, err);
-            if (!isNetworkError(err) || tryNumber === NETWORK_RETRIES) break;
+            const retry =
+              isNetworkError(err) && err.name !== 'DownloadError' && tryNumber < NETWORK_RETRIES;
+            if (!retry) break;
             this.setStatus(`Connection dropped, trying again (${tryNumber + 1} of ${NETWORK_RETRIES})...`, -1);
             await sleep(2000 * tryNumber);
           }
         }
-        // Without a usable GPU, or with a connection that keeps failing, the
-        // smaller model won't load either.
-        if (isNoGpuError(lastError) || isNetworkError(lastError)) break;
+        // Without a usable GPU the smaller model won't load either. Anything
+        // else, a download that keeps failing included, is worth trying the
+        // smaller model for: it is under half the size and may already be saved.
+        if (isNoGpuError(lastError)) break;
+        const next = attempts.slice(i + 1).find((a) => a.cacheBackend === 'cache');
+        if (next && next.model !== model && !isStorageError(lastError)) {
+          this.setStatus(`Couldn't load ${model.label}, switching to ${next.model.label}...`, -1);
+        }
       }
 
       const err = lastError || new Error('Could not load the AI model');
@@ -433,6 +598,26 @@ class ChatBot {
     const start = describeProgress(null, model, cached);
     this.setStatus(start.text, start.progress);
 
+    // Once the weights are saved, WebLLM's remaining steps are loading, not
+    // downloading, so word its progress that way.
+    let haveWeights = cached;
+    if (!cached && cacheBackend === 'cache') {
+      try {
+        await prefetchModel(webllm, model, (done, total) => {
+          if (attempt !== this.loadAttempt) return;
+          const report = {
+            text: `${Math.round(done / 1048576)}MB fetched. ${Math.min(100, Math.floor((done * 100) / total))}% completed`,
+          };
+          const update = describeProgress(report, model, false);
+          this.setStatus(update.text, update.progress);
+        });
+      } catch (err) {
+        this.loadAttempt++;
+        throw err;
+      }
+      haveWeights = true;
+    }
+
     const worker = new Worker(new URL('worker.js', window.location.href), { type: 'module' });
     // WebLLM doesn't notice if the worker itself fails to start, so listen
     // for that here instead of waiting forever.
@@ -449,7 +634,7 @@ class ChatBot {
           initProgressCallback: (report) => {
             // Progress messages can still arrive after a failed attempt.
             if (attempt !== this.loadAttempt) return;
-            const update = describeProgress(report, model, cached);
+            const update = describeProgress(report, model, haveWeights);
             this.setStatus(update.text, update.progress);
           },
         }),
