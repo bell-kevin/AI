@@ -155,13 +155,15 @@ function formatNumber(value) {
 // "12*34 = 408" or null when there is no calculation.
 export function mathFact(question) {
   const normalized = normalizeMath(question);
-  const candidates = normalized.match(/(?:sqrt|[\d.(])[\d\s.+\-*/^%()sqrt]*[\d)%]/g) || [];
+  // A leading minus belongs to the number: "-5 + 3" is -2, not 8.
+  const candidates =
+    normalized.match(/(?:-\s*)?(?:sqrt|[\d.(])[\d\s.+\-*/^%()sqrt]*[\d)%]/g) || [];
   for (const raw of candidates.sort((a, b) => b.length - a.length)) {
     const expr = raw.trim();
     // A date like 12/25/2026 isn't a division.
     if (/^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(expr)) continue;
     // Needs an operator between numbers, so "2026" or "3.5" alone don't count.
-    if (!/\d\s*[-+*/^%]\s*[\d(.s]|sqrt|\d%/.test(expr)) continue;
+    if (!/\d\s*[-+*/^%]\s*[\d(.s-]|sqrt|\d%/.test(expr)) continue;
     const tokens = tokenize(expr);
     if (!tokens || tokens.length < 2) continue;
     try {
@@ -178,7 +180,14 @@ export function mathFact(question) {
 // ---------- Weather ----------
 
 const WEATHER_WORDS =
-  /\b(weather|forecast|temperature|rain(ing|y)?|snow(ing|y)?|sunny|cloudy|humid(ity)?|windy|storm(y)?|degrees outside|hot outside|cold outside|umbrella|jacket)\b/i;
+  /\b(weather|forecast|temperature|rain(ing|y)?|snow(ing|y)?|sunny|cloudy|humid(ity)?|windy|storm(y)?|hot|cold|umbrella|jacket|coat)\b/i;
+// A weather word alone isn't enough: "What is rain?" or "the temperature of
+// boiling water" are general questions. One of these says they want the
+// conditions somewhere.
+const CONDITIONS_CUE =
+  /\b(today|tonight|tomorrow|now|currently|outside|this (morning|afternoon|evening|week|weekend)|next (week|few days)|will it|is it (going to )?|going to|should i (bring|wear|take))\b/i;
+const TIME_WORDS =
+  /^(today|tonight|tomorrow|now|right now|this (morning|afternoon|evening|week|weekend)|next week|(the )?(morning|afternoon|evening|weekend|week)|fahrenheit|celsius)$/i;
 
 const WEATHER_CODES = {
   0: 'clear sky',
@@ -212,17 +221,29 @@ const WEATHER_CODES = {
 };
 
 export function isWeatherQuestion(question) {
-  return WEATHER_WORDS.test(question);
+  if (/\b(weather|forecast)\b/i.test(question)) return true;
+  return (
+    WEATHER_WORDS.test(question) &&
+    (CONDITIONS_CUE.test(question) || placeFromQuestion(question) !== null)
+  );
 }
 
 // "weather in Clearfield, Utah tomorrow" -> "Clearfield, Utah"
+// "is it raining in london" -> "london"
 export function placeFromQuestion(question) {
-  const match = question.match(
-    /\b(?:in|for|at|near|around)\s+([A-Z][\w.'-]*(?:[\s,]+[A-Z][\w.'-]*)*)/
-  );
+  const match = question.match(/\b(?:in|for|at|near|around)\s+([a-z][\w .,'-]*)/i);
   if (!match) return null;
-  const place = match[1].replace(/\s*,\s*$/, '').trim();
-  if (/^(The|This|My|Our)$/i.test(place)) return null;
+  // Stop at words about time, which come after the place.
+  const place = match[1]
+    .split(
+      /\s+(?:today|tonight|tomorrow|now|right now|this|next|on|over|during|later|in the|at the)\b/i
+    )[0]
+    .replace(/^the\s+/i, '')
+    .replace(/[\s,.]+$/, '')
+    .trim();
+  if (!place || TIME_WORDS.test(place) || /^(my|our|your|home|here|the moment)\b/i.test(place)) {
+    return null;
+  }
   return place;
 }
 
