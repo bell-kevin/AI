@@ -15,7 +15,7 @@ const SYSTEM_PROMPT =
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
 // Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-23c';
+const ASSET_VERSION = '2026-12-23d';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
@@ -719,8 +719,8 @@ class ChatBot {
   }
 
   // Small lines under an answer: "Calculated" when the page did the math, and
-  // "Sources" for what was looked up. Built from text nodes so a source's title
-  // can't add HTML to the page.
+  // what was looked up where, like "Weather from Open-Meteo". Built from text
+  // nodes so a source's title can't add HTML to the page.
   addSources(bubble, sources, calculation) {
     let after = bubble;
     if (calculation) {
@@ -736,9 +736,9 @@ class ChatBot {
     if (!sources || !sources.length) return;
     const line = document.createElement('div');
     line.className = 'message-sources';
-    line.append('Sources: ');
     sources.forEach((source, index) => {
       if (index) line.append(' · ');
+      line.append(`${source.kind || 'Source'} from `);
       const link = document.createElement('a');
       link.href = source.url;
       link.target = '_blank';
