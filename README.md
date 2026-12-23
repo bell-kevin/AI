@@ -9,7 +9,8 @@ A free AI chatbot that runs entirely in your web browser. There is no server and
 ## How it works
 - **Model:** [Qwen3.5 2B](https://huggingface.co/mlc-ai/Qwen3.5-2B-q4f16_1-MLC) (about 1 GB, downloaded once) on every device. If a device can't load it, the page falls back to Qwen3.5 0.8B (about 450 MB).
 - **Answers** are deterministic: temperature 0 with a light repetition penalty, so the same question gets the same answer.
-- **Lookups:** before answering, the page looks facts up and gives them to the model: today's date from the device, arithmetic from a built-in calculator, weather from [Open-Meteo](https://open-meteo.com/), word meanings from the [Free Dictionary API](https://dictionaryapi.dev/), and a short [Wikipedia](https://en.wikipedia.org/) summary for other factual questions. All are free and need no key. Answers that used one show their sources.
+- **Lookups:** before answering, the page looks facts up and gives them to the model: today's date from the device, arithmetic from a built-in calculator, weather from [Open-Meteo](https://open-meteo.com/), word meanings from the [Free Dictionary API](https://dictionaryapi.dev/) and [Wiktionary](https://en.wiktionary.org/), unit conversions, and a short [Wikipedia](https://en.wikipedia.org/) summary for other factual questions. All are free and need no key. Answers that used one show their sources.
+- **Instant answers:** while the model is still loading, plain questions about the weather, a word's meaning, a calculation, a unit conversion, the date or time, or "who is" someone are answered straight from the lookup. If the model is already saved on the device, it starts loading as soon as the page opens.
 - **First visit:** the download starts when you tap the message box or a suggestion, and a progress bar shows how far along it is. Later visits load the model from the browser's cache.
 - **Replies** stream in word by word, and nothing you type leaves your device.
 - **Browsers:** WebGPU is needed, so use a recent Chrome or Edge, Chrome on Android, or Safari 26 or newer. Other browsers see a message explaining this.
@@ -19,7 +20,7 @@ A free AI chatbot that runs entirely in your web browser. There is no server and
 public/
 ├── index.html   # The chat page
 ├── script.js    # Chat logic and model loading
-├── lookups.js   # Date, math, weather, dictionary and Wikipedia lookups
+├── lookups.js   # Date, math, unit, weather, dictionary and Wikipedia lookups
 ├── worker.js    # Runs the model in a background thread
 └── styles.css   # Styles
 .github/workflows/pages.yml  # Publishes public/ to GitHub Pages
