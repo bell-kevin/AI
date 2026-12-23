@@ -424,17 +424,25 @@ function usesFahrenheit() {
 }
 
 // A plain weather question the page can answer by itself, without the model:
-// "What's the weather today?", "weather in Ogden tomorrow". Anything asking for
-// advice or more than the forecast still goes to the model.
-const NEEDS_THE_MODEL =
-  /\b(should|wear|bring|take|umbrella|jacket|coat|why|how come|compare|versus|vs|better|worse|plan|good (day|time)|safe|drive|driving|hike|ski|and (then|also)|also)\b/i;
+// "What's the weather today?", "weather in Ogden tomorrow", "forecast for
+// Saturday". Only questions made of these words (plus the place) qualify, so
+// "this weekend", "tonight" or "How does weather affect mood?" go to the model.
+const PLAIN_WEATHER_WORDS = new RegExp(
+  `\\b(whats|what|hows|how|is|it|the|weather|forecast|temperature|like|going|to|be|` +
+    `today|tomorrow|now|right|currently|current|outside|here|tell|me|give|show|please|for|in|at|on|` +
+    `${WEEKDAYS.slice(1, -1)})\\b`,
+  'gi'
+);
 
 export function isSimpleWeatherQuestion(question) {
-  return (
-    question.length <= 120 &&
-    /\b(weather|forecast|temperature)\b/i.test(question) &&
-    !NEEDS_THE_MODEL.test(question)
-  );
+  if (question.length > 120 || !/\b(weather|forecast|temperature)\b/i.test(question)) return false;
+  const place = placeFromQuestion(question);
+  const rest = (place ? question.replace(place, ' ') : question)
+    .toLowerCase()
+    .replace(/['’]/g, '')
+    .replace(PLAIN_WEATHER_WORDS, ' ')
+    .replace(/[\s?.!,'’]/g, '');
+  return rest === '';
 }
 
 // Which forecast day the question is about: 0 today, 1 tomorrow, or a weekday.
