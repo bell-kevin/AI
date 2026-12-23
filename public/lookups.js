@@ -1072,12 +1072,33 @@ async function freeDictionaryFact(word) {
 const NOT_FACTUAL =
   /\b(you|your|yourself|i|i'm|me|my|mine|we|our|us)\b|\b(write|draft|compose|rewrite|code|program|script|function|debug|poem|story|essay|email|letter|joke|translate|summari[sz]e|list some|ideas|recipe|plan)\b/i;
 
+// "usa", "U.S." and "us civil war" all mean the United States. Done before
+// the "us" check below, which is otherwise about the person asking.
+function namesUnitedStates(text) {
+  return text
+    .replace(/\b(?:u\.s\.a\.?|u\.s\.(?=\s|$)|usa)(?=\s|$|[,?!])/gi, 'United States')
+    .replace(/\bus(?=\s+(?!and\b|to\b|a\b|an\b|the\b|about\b|with\b|why\b|how\b|what\b|if\b)[a-z])/gi, (m, offset, whole) =>
+      // "tell us about" stays; "us civil war" or "US history" is the country.
+      /\b(tell|give|show|help|let)\s+$/i.test(whole.slice(0, offset)) ? m : 'United States'
+    );
+}
+
+// Words that say what kind of answer is wanted, not what it's about:
+// "civil war core problem" is looked up as "civil war".
+const ANSWER_WORDS =
+  /\s+(?:(?:the\s+)?(?:core|main|key|biggest|underlying|root|real|basic)\s+)?(?:problems?|issues?|causes?|reasons?|effects?|impacts?|consequences?|significance|importance|history|summary|overview|basics|meaning|purpose|results?|outcomes?|in (?:simple|plain) (?:terms|english|words)|simply|briefly|in detail)$/i;
+
 // The subject to look up, or null when the question isn't a factual one.
 export function wikiSubject(question) {
-  const q = question.trim().replace(/[?.!]+$/, '');
+  const q = namesUnitedStates(question.trim().replace(/[?.!]+$/, ''));
   // "Tell me about X" asks for facts even though it says "me".
   const tell = q.match(/^(?:please\s+|can you\s+)?(?:tell me about|explain|describe)\s+(?:the\s+)?(.+)$/i);
-  if (tell) return NOT_FACTUAL.test(tell[1]) ? null : tell[1];
+  if (tell) {
+    if (NOT_FACTUAL.test(tell[1])) return null;
+    let subject = tell[1];
+    for (let i = 0; i < 3 && ANSWER_WORDS.test(subject); i++) subject = subject.replace(ANSWER_WORDS, '');
+    return subject.trim().length >= 2 ? subject.trim() : null;
+  }
   if (NOT_FACTUAL.test(q)) return null;
   // The date and time come from the device, not Wikipedia.
   if (/^what (time|day|date|year|month) is it\b/i.test(q)) return null;
@@ -1117,6 +1138,31 @@ const sameName = (a, b) =>
   a.toLowerCase().replace(/\s*\(.*?\)\s*/g, '').replace(/[^a-z0-9]+/g, ' ').trim() ===
   b.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
+// Whether an article is about what was asked: every word of the subject
+// that says which thing it is ("United States", "civil", "war") must be in
+// the article's title or first sentences. Without this, "usa civil war"
+// found the Nigerian Civil War. "American" counts for "United States".
+const LOOKUP_STOPWORDS = new Set(
+  'the a an of in on at to for and or is was are were who what when where which how why did does do its it his her their this that from by with as about'.split(' ')
+);
+const SAME_AS = { 'united states': ['united states', 'american', 'america', 'u.s.', 'us'] };
+
+export function articleMatches(subject, title, extract) {
+  const text = `${title} ${extract}`.toLowerCase();
+  let rest = subject.toLowerCase();
+  for (const [name, alikes] of Object.entries(SAME_AS)) {
+    if (rest.includes(name)) {
+      if (!alikes.some((alike) => new RegExp(`\\b${alike.replace(/\./g, '\\.')}`).test(text))) return false;
+      rest = rest.replace(name, ' ');
+    }
+  }
+  const words = rest.split(/[^a-z0-9']+/).filter((w) => w.length > 1 && !LOOKUP_STOPWORDS.has(w));
+  // Plurals and "-'s" still count: "wars" matches "war". A longer subject
+  // can miss a word or two ("who won the 2022 world cup").
+  const found = words.filter((w) => text.includes(w.replace(/(?:'s|s)$/, ''))).length;
+  return found >= (words.length <= 2 ? words.length : Math.ceil((words.length * 2) / 3));
+}
+
 async function wikipediaFact(subject, question = '') {
   const url =
     'https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&origin=*' +
@@ -1125,7 +1171,12 @@ async function wikipediaFact(subject, question = '') {
     encodeURIComponent(subject);
   const data = await fetchJson(url);
   const pages = ((data.query && data.query.pages) || []).sort((a, b) => a.index - b.index);
-  const page = pages.find((p) => p.extract && !/may (also )?refer to:?$/i.test(p.extract.trim()));
+  const page = pages.find(
+    (p) =>
+      p.extract &&
+      !/may (also )?refer to:?$/i.test(p.extract.trim()) &&
+      articleMatches(subject, p.title, p.extract)
+  );
   if (!page) return null;
   return {
     fact: `Wikipedia article "${page.title}": ${page.extract.replace(/\s+/g, ' ').trim()}`,
@@ -1263,7 +1314,9 @@ export async function lookUp(question) {
         wikipediaFact(subject, question).then(
           (found) =>
             found || {
-              fact: `Wikipedia lookup: no article was found for "${subject}". If you aren't sure of the answer, say so.`,
+              fact:
+                `Wikipedia lookup: no article matched "${subject}". Answer from what you know. ` +
+                "If you're unsure of a specific name, number or date, say so for that detail only.",
             }
         )
       );

@@ -11,11 +11,12 @@ const MODELS = {
 const SYSTEM_PROMPT =
   'You are AI Assistant, a helpful AI chatbot. You are an AI, not a person. ' +
   'Answer in plain English, in a few sentences unless the user asks for detail. ' +
+  'Even then, keep it under about 200 words. ' +
   'Never make up facts, names, numbers or dates. When looked-up facts are given, ' +
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
 // Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-23q';
+const ASSET_VERSION = '2026-12-23r';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
@@ -25,6 +26,14 @@ const SAMPLING = { temperature: 0, top_p: 1, repetition_penalty: 1.05, seed: 0 }
 // Both models have a 4096-token window. Keep the conversation well under it
 // (roughly 3 characters per token), leaving room for the reply.
 const HISTORY_CHAR_BUDGET = 7500;
+// Phones read the prompt and write far more slowly, and while the model is
+// working the browser can stop responding. Keep less of the conversation and
+// cap the answer there, so a reply starts sooner and ends sooner.
+const ON_PHONE =
+  /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent || '') ||
+  (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+const HISTORY_BUDGET = ON_PHONE ? 2500 : HISTORY_CHAR_BUDGET;
+const MAX_REPLY_TOKENS = ON_PHONE ? 400 : 1024;
 const NO_WEBGPU_MESSAGE =
   'This chatbot runs the AI right in your browser, and it needs a browser with WebGPU ' +
   'and a working graphics chip to do that. Please try a recent version of Chrome, Edge ' +
@@ -942,7 +951,7 @@ class ChatBot {
       const stream = await engine.chat.completions.create({
         messages,
         stream: true,
-        max_tokens: 1024,
+        max_tokens: MAX_REPLY_TOKENS,
         ...SAMPLING,
         extra_body: { enable_thinking: false },
       });
@@ -951,6 +960,9 @@ class ChatBot {
       // arrive, since reading the question can take a few seconds on a phone.
       let bubble = null;
       let raw = '';
+      // Redraw the answer at most a few times a second instead of on every
+      // word, which keeps a phone's browser responsive during long answers.
+      let lastDraw = 0;
       for await (const chunk of stream) {
         raw += (chunk.choices[0] && chunk.choices[0].delta.content) || '';
         const visible = this.cleanReply(raw);
@@ -961,6 +973,9 @@ class ChatBot {
           this.handleInputChange();
           bubble = this.addMessage('', 'bot');
         }
+        const now = performance.now();
+        if (now - lastDraw < 150) continue;
+        lastDraw = now;
         bubble.innerHTML = renderMarkdown(visible);
         this.scrollToBottom();
       }
@@ -1047,11 +1062,12 @@ class ChatBot {
   // together with the new message.
   recentHistory(newMessage) {
     let used = newMessage.length;
+    const budget = HISTORY_BUDGET;
     const kept = [];
     for (let i = this.chatHistory.length - 2; i >= 0; i -= 2) {
       const pair = this.chatHistory.slice(i, i + 2);
       const size = pair.reduce((total, m) => total + m.content.length, 0);
-      if (used + size > HISTORY_CHAR_BUDGET) break;
+      if (used + size > budget) break;
       used += size;
       kept.unshift(...pair);
     }
