@@ -1146,9 +1146,11 @@ function summaryOf(extract) {
   return text.slice(0, Math.min(cut, 600)).trim();
 }
 
-const sameName = (a, b) =>
-  a.toLowerCase().replace(/\s*\(.*?\)\s*/g, '').replace(/[^a-z0-9]+/g, ' ').trim() ===
-  b.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+// Middle initials don't count, so "Edsger Dijkstra" is the article
+// "Edsger W. Dijkstra".
+const plainName = (name) =>
+  name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/(^| )[a-z](?= )/g, ' ').replace(/\s+/g, ' ').trim();
+const sameName = (a, b) => plainName(a.replace(/\s*\(.*?\)\s*/g, ' ')) === plainName(b);
 
 // Whether an article is about what was asked: every word of the subject
 // that says which thing it is ("United States", "civil", "war") must be in
