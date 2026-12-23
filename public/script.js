@@ -16,7 +16,7 @@ const SYSTEM_PROMPT =
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
 // Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-23w';
+const ASSET_VERSION = '2026-12-23x';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
@@ -758,12 +758,21 @@ function browserHint() {
   return '';
 }
 
-// Questions offered while the model downloads; each has an instant answer.
+// Questions offered while the model downloads or loads; each has an instant
+// answer. The first four come first, and later suggestions skip any already asked.
 const WAIT_TIPS = [
   "What's the weather this weekend?",
   'When is sunset today?',
   'Convert 100 dollars to euros',
   'When is Thanksgiving?',
+  'Who was Marie Curie?',
+  'What does ephemeral mean?',
+  'How many miles is 10 km?',
+  'What is 15% of 80?',
+  'When is Easter?',
+  'Who was Abraham Lincoln?',
+  'Convert 70 degrees Fahrenheit to Celsius',
+  'What does serendipity mean?',
 ];
 
 // "about 3 min left" from the download speed over the last 20 seconds.
@@ -1662,6 +1671,53 @@ class ChatBot {
       sources: lookup.sources,
       calculation: lookup.calculation,
     });
+    // While the AI model is still downloading or loading, offer a few more
+    // questions that are answered right away.
+    if (!this.engine) this.suggestMore(bubble);
+  }
+
+  // Instant questions not yet asked in this conversation, up to count.
+  unaskedTips(count) {
+    const asked = new Set(
+      this.transcript.filter((entry) => entry.sender === 'user').map((entry) => String(entry.text).trim().toLowerCase())
+    );
+    return WAIT_TIPS.filter((question) => !asked.has(question.toLowerCase())).slice(0, count);
+  }
+
+  tipButtons(questions) {
+    const list = document.createElement('div');
+    list.className = 'wait-tips';
+    for (const question of questions) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'wait-tip';
+      button.textContent = question;
+      button.addEventListener('click', (event) => {
+        event.stopPropagation();
+        this.messageInput.value = question;
+        this.handleInputChange();
+        this.handleSendMessage();
+      });
+      list.appendChild(button);
+    }
+    return list;
+  }
+
+  // A row of instant questions under an instant answer. Only the newest row
+  // stays, so the conversation doesn't fill up with them.
+  suggestMore(bubble) {
+    const questions = this.unaskedTips(3);
+    if (!questions.length) return;
+    this.messages.querySelectorAll('.more-tips').forEach((row) => row.remove());
+    const row = document.createElement('div');
+    row.className = 'more-tips';
+    const label = document.createElement('div');
+    label.className = 'more-tips-label';
+    label.textContent = 'While the AI model gets ready, these are answered right away too:';
+    row.append(label, this.tipButtons(questions));
+    const content = bubble.parentElement;
+    content.insertBefore(row, content.querySelector('.message-time'));
+    this.keepTypingIndicatorLast();
   }
 
   // Keep "Getting the AI ready..." under the newest message.
@@ -1682,22 +1738,7 @@ class ChatBot {
         : 'The AI model is still starting up, so that answer will take a moment. These are answered right away while you wait:',
       'bot'
     );
-    const list = document.createElement('div');
-    list.className = 'wait-tips';
-    for (const question of WAIT_TIPS) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'wait-tip';
-      button.textContent = question;
-      button.addEventListener('click', (event) => {
-        event.stopPropagation();
-        this.messageInput.value = question;
-        this.handleInputChange();
-        this.handleSendMessage();
-      });
-      list.appendChild(button);
-    }
-    bubble.appendChild(list);
+    bubble.appendChild(this.tipButtons(this.unaskedTips(4)));
     this.keepTypingIndicatorLast();
   }
 

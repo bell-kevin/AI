@@ -1101,6 +1101,19 @@ body {
   transition: var(--transition);
 }
 
+.more-tips {
+  margin-top: 0.5rem;
+}
+
+.more-tips-label {
+  font-size: 0.8125rem;
+  color: var(--text-tertiary);
+}
+
+.more-tips .wait-tips {
+  margin-top: 0.25rem;
+}
+
 .wait-tip:hover {
   border-color: var(--primary-color);
 }
