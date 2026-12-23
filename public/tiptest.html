@@ -1,0 +1,12 @@
+<!DOCTYPE html><meta charset="utf-8"><title>tip test</title><pre id="out">running</pre>
+<script type="module">
+import { lookUp } from './lookups.js?v=tiptest2';
+const qs = ["Who was Alan Turing?", "Who was Grace Hopper?", "Who is Linus Torvalds?", "Who was Dennis Ritchie?", "Who is Tim Berners-Lee?", "Who is Donald Knuth?", "Who was John von Neumann?", "Who is Margaret Hamilton?", "Who is Ken Thompson?", "Who was Edsger Dijkstra?", "Who is Guido van Rossum?", "Who was Charles Babbage?", "Who is Bjarne Stroustrup?", "Who was Claude Shannon?", "Who is Steve Wozniak?", "Who was John McCarthy?", "Who is Barbara Liskov?", "Who is James Gosling?", "Who was Frances Allen?", "Who is Vint Cerf?", "Who is Brian Kernighan?", "Who was Niklaus Wirth?", "Who is Richard Stallman?", "Who was Katherine Johnson?", "Who is Bill Gates?", "Who was John Backus?"];
+const out = [];
+for (const q of qs) {
+  let r; try { r = await lookUp(q); } catch (e) { r = {}; }
+  const src = (r.sources || []).map((s) => s.label).join(', ');
+  out.push((r.quickAnswer ? 'OK ' : 'NO ') + q + ' => ' + (r.quickAnswer || '').slice(0, 110).replace(/\n/g, ' ') + ' [' + src + ']');
+}
+document.getElementById('out').textContent = 'DONE ' + out.filter((l) => l.startsWith('NO')).length + ' failed\n' + out.join('\n');
+</script>

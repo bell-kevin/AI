@@ -16,7 +16,7 @@ const SYSTEM_PROMPT =
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
 // Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-23y';
+const ASSET_VERSION = '2026-12-23z';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
@@ -760,7 +760,7 @@ function browserHint() {
 
 // Questions offered while the model downloads or loads; each has an instant
 // answer. The first four come first, then the groups below take turns, with
-// famous Americans every third question.
+// a famous American or a famous computer scientist every third question.
 const FIRST_TIPS = [
   "What's the weather this weekend?",
   'When is sunset today?',
@@ -777,6 +777,16 @@ const FAMOUS_AMERICANS = [
   'Ulysses S. Grant', 'Walt Disney', 'Babe Ruth', 'Sally Ride',
   'John Adams', 'Louis Armstrong',
 ].map((name) => `Who was ${name}?`);
+// Living people are asked about with "Who is".
+const COMPUTER_PEOPLE = [
+  'Who was Alan Turing?', 'Who was Grace Hopper?', 'Who is Linus Torvalds?', 'Who was Dennis Ritchie?',
+  'Who is Tim Berners-Lee?', 'Who is Donald Knuth?', 'Who was John von Neumann?', 'Who is Margaret Hamilton?',
+  'Who is Ken Thompson?', 'Who was Edsger Dijkstra?', 'Who is Guido van Rossum?', 'Who was Charles Babbage?',
+  'Who is Bjarne Stroustrup?', 'Who was Claude Shannon?', 'Who is Steve Wozniak?', 'Who was John McCarthy?',
+  'Who is Barbara Liskov?', 'Who is James Gosling?', 'Who was Frances Allen?', 'Who is Vint Cerf?',
+  'Who is Brian Kernighan?', 'Who was Niklaus Wirth?', 'Who is Richard Stallman?', 'Who was Katherine Johnson?',
+  'Who is Bill Gates?', 'Who was John Backus?',
+];
 const OTHER_TIPS = [
   [
     'When is Easter?', "When is Mother's Day?", 'When is the Fourth of July?', 'When is Memorial Day?',
@@ -804,7 +814,14 @@ const OTHER_TIPS = [
 ];
 function buildTips() {
   const tips = [...FIRST_TIPS];
-  const people = [...FAMOUS_AMERICANS];
+  // Famous Americans and computer people take turns in the people slot.
+  const americans = [...FAMOUS_AMERICANS];
+  const computing = [...COMPUTER_PEOPLE];
+  const people = [];
+  while (americans.length || computing.length) {
+    if (americans.length) people.push(americans.shift());
+    if (computing.length) people.push(computing.shift());
+  }
   const groups = OTHER_TIPS.map((group) => [...group]);
   let nextGroup = 0;
   for (let turn = 0; people.length || groups.some((group) => group.length); turn++) {
