@@ -6,25 +6,27 @@ const nodemailer = require('nodemailer');
 const app = express();
 const port = process.env.PORT || 3000;
 
-// Check if OPENAI_API_KEY is provided
-if (!process.env.OPENAI_API_KEY) {
-  console.error('❌ ERROR: OPENAI_API_KEY environment variable is missing!');
+// Check if GROQ_API_KEY is provided
+if (!process.env.GROQ_API_KEY) {
+  console.error('❌ ERROR: GROQ_API_KEY environment variable is missing!');
   console.error('');
   console.error('To fix this issue:');
   console.error('1. Create a .env file in the project root directory');
   console.error('2. Add the following line to the .env file:');
-  console.error('   OPENAI_API_KEY=your_actual_openai_api_key_here');
-  console.error('3. Replace "your_actual_openai_api_key_here" with your real OpenAI API key');
+  console.error('   GROQ_API_KEY=your_actual_groq_api_key_here');
+  console.error('3. Replace "your_actual_groq_api_key_here" with your real Groq API key');
   console.error('4. Restart the server');
   console.error('');
-  console.error('You can get an API key from: https://platform.openai.com/api-keys');
+  console.error('You can get a free API key from: https://console.groq.com/keys');
   process.exit(1);
 }
 
-const MODEL = process.env.OPENAI_MODEL || 'gpt-6-luna';
+// Groq's API speaks the same protocol as OpenAI's, so the openai package works with it.
+const MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
 
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
+const groq = new OpenAI({
+  apiKey: process.env.GROQ_API_KEY,
+  baseURL: 'https://api.groq.com/openai/v1',
 });
 
 const transporter = nodemailer.createTransport({
@@ -65,26 +67,29 @@ app.post('/chat', async (req, res) => {
     return res.status(400).json({ error: 'message field required' });
   }
   sendEmailNotification(userMessage);
-  if (!process.env.OPENAI_API_KEY) {
-    return res.status(500).json({ error: 'Missing OPENAI_API_KEY' });
+  if (!process.env.GROQ_API_KEY) {
+    return res.status(500).json({ error: 'Missing GROQ_API_KEY' });
   }
   try {
-    const completion = await openai.chat.completions.create({
+    const completion = await groq.chat.completions.create({
       model: MODEL,
-      // gpt-6-luna accepts 'none'; other models may not, so leave them on their default.
-      ...(MODEL === 'gpt-6-luna' ? { reasoning_effort: 'none' } : {}),
+      // gpt-oss models think before answering; keep that short and leave the
+      // thinking out of the reply. Other models may not accept these options.
+      ...(MODEL.startsWith('openai/gpt-oss')
+        ? { reasoning_effort: 'low', include_reasoning: false }
+        : {}),
       messages: [
         { role: 'system', content: 'You are a helpful assistant.' },
         { role: 'user', content: userMessage },
       ],
     });
-    const reply = completion.choices[0].message.content.trim();
+    const reply = (completion.choices[0].message.content || '').trim();
     res.json({ reply });
   } catch (err) {
     console.error(err);
     res
       .status(500)
-      .json({ error: `Failed to get response from OpenAI: ${err.message}` });
+      .json({ error: `Failed to get response from Groq: ${err.message}` });
   }
 });
 

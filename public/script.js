@@ -126,10 +126,15 @@ class ChatBot {
   }
 
   async sendMessageToServer(message) {
+    // The page is served by GitHub Pages, which can't keep a secret, so the
+    // Groq key lives in a Netlify function and the page calls it there.
+    const host = window.location.hostname;
     const endpoint =
-      window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
+      host === 'localhost' || host === '127.0.0.1'
         ? 'http://localhost:3000/chat'
-        : '/.netlify/functions/chat';
+        : host.endsWith('.netlify.app')
+          ? '/.netlify/functions/chat'
+          : 'https://zesty-medovik-fa5b5c.netlify.app/.netlify/functions/chat';
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: {
