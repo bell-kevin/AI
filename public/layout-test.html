@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Layout test</title>
+<style>body{margin:8px;font:12px sans-serif;display:flex;gap:8px;flex-wrap:wrap;background:#999}
+figure{margin:0}iframe{border:0;background:#fff;height:760px}</style></head>
+<body>
+<script>
+const cases = new URLSearchParams(location.search).get('set') === '2'
+  ? [[412,'dark',100],[360,'dark',130]]
+  : [[360,'light',100],[412,'light',130]];
+for (const [w, theme, scale] of cases) {
+  const f = document.createElement('figure');
+  const cap = document.createElement('figcaption'); cap.textContent = `${w}px ${theme} text ${scale}%`;
+  const ifr = document.createElement('iframe'); ifr.src = 'index.html'; ifr.width = w;
+  ifr.onload = () => { const d = ifr.contentDocument; d.documentElement.setAttribute('data-theme', theme); d.documentElement.style.fontSize = scale + '%'; };
+  f.append(cap, ifr); document.body.append(f);
+}
+</script></body></html>
