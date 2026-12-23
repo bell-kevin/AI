@@ -823,3 +823,45 @@ body {
   0% { transform: translateX(-100%); }
   100% { transform: translateX(340%); }
 }
+
+/* Formatting inside the AI's replies */
+.message.bot .message-bubble p {
+  margin: 0 0 0.6em;
+}
+
+.message.bot .message-bubble p:last-child,
+.message.bot .message-bubble ul:last-child,
+.message.bot .message-bubble ol:last-child {
+  margin-bottom: 0;
+}
+
+.message.bot .message-bubble ul,
+.message.bot .message-bubble ol {
+  margin: 0 0 0.6em;
+  padding-left: 1.4em;
+}
+
+.message.bot .message-bubble li + li {
+  margin-top: 0.25em;
+}
+
+.message.bot .message-bubble code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.875em;
+  background: var(--border-light, rgba(128, 128, 128, 0.15));
+  padding: 0.1em 0.3em;
+  border-radius: 4px;
+}
+
+.message.bot .message-bubble pre {
+  margin: 0 0 0.6em;
+  padding: 0.75em;
+  overflow-x: auto;
+  border-radius: 6px;
+  background: var(--border-light, rgba(128, 128, 128, 0.15));
+}
+
+.message.bot .message-bubble pre code {
+  background: none;
+  padding: 0;
+}
