@@ -15,7 +15,7 @@ const SYSTEM_PROMPT =
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
 // Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-23o';
+const ASSET_VERSION = '2026-12-23p';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
@@ -214,6 +214,20 @@ function registerServiceWorker() {
   return serviceWorkerReady;
 }
 
+const BACKGROUND_STALL_MS = 20000;
+// After a background download stalls, this browser skips it for a week, so
+// each visit doesn't wait 20 seconds for it to stall again.
+const BACKGROUND_SKIP_KEY = 'ai-assistant-skip-background-download';
+const BACKGROUND_SKIP_DAYS = 7;
+
+function backgroundDownloadSkipped() {
+  try {
+    return Number(localStorage.getItem(BACKGROUND_SKIP_KEY) || 0) > Date.now();
+  } catch {
+    return false;
+  }
+}
+
 // Ask the browser to download the files itself. Resolves once they're saved,
 // or once the browser gives up, after which the page downloads what's left.
 async function backgroundFetchModel(model, missing, savedBytes, total, onProgress, cache) {
@@ -223,6 +237,7 @@ async function backgroundFetchModel(model, missing, savedBytes, total, onProgres
   let fetchJob;
   try {
     fetchJob = await registration.backgroundFetch.get(id);
+    if (!fetchJob && backgroundDownloadSkipped()) return false;
     if (!fetchJob) {
       fetchJob = await registration.backgroundFetch.fetch(
         id,
@@ -246,6 +261,11 @@ async function backgroundFetchModel(model, missing, savedBytes, total, onProgres
   return new Promise((resolve) => {
     let finished = false;
     let doneAt = 0;
+    // When the browser's download makes no progress for a while the page can
+    // see it (Chrome can hold it back, for example waiting for a permission or
+    // for Wi-Fi), stop it and download the files here instead.
+    let lastBytes = -1;
+    let lastMoved = Date.now();
     const finish = (value) => {
       if (finished) return;
       finished = true;
@@ -256,6 +276,19 @@ async function backgroundFetchModel(model, missing, savedBytes, total, onProgres
     const check = async () => {
       if (finished) return;
       onProgress(Math.min(total, savedBytes + fetchJob.downloaded), total, false, true);
+      if (fetchJob.downloaded !== lastBytes || document.visibilityState !== 'visible') {
+        lastBytes = fetchJob.downloaded;
+        lastMoved = Date.now();
+      } else if (fetchJob.result === '' && Date.now() - lastMoved > BACKGROUND_STALL_MS) {
+        console.warn(`Background download made no progress for ${BACKGROUND_STALL_MS / 1000} s; downloading in the page instead`);
+        await fetchJob.abort().catch(() => {});
+        try {
+          localStorage.setItem(BACKGROUND_SKIP_KEY, String(Date.now() + BACKGROUND_SKIP_DAYS * 86400000));
+        } catch {
+          // Private browsing can refuse storage; it then just tries again next time.
+        }
+        return finish(false);
+      }
       if (await allSaved()) return finish(true);
       // The browser gave up; sw.js has saved what arrived.
       if (fetchJob.result === 'failure') setTimeout(() => finish(false), 1500);
