@@ -622,8 +622,9 @@ class ChatBot {
     // Update character count
     this.charCount.textContent = `${length}/2000`;
     
-    // Update send button state
-    this.sendBtn.disabled = !value || this.isTyping;
+    // Update send button state. While a question only waits for the model to
+    // load, another one can still be sent.
+    this.sendBtn.disabled = !value || (this.isTyping && !this.waitingForModel);
     
     this.charCount.classList.toggle('near-limit', length > 1500);
 
@@ -644,7 +645,14 @@ class ChatBot {
 
   async handleSendMessage() {
     const message = this.messageInput.value.trim();
-    if (!message || this.isTyping) return;
+    if (!message || (this.isTyping && !this.waitingForModel)) return;
+
+    // A question asked while the last one still waits for the model to load
+    // goes ahead; the waiting one is let go (the model keeps loading).
+    if (this.waitingForModel) this.stopWaiting();
+    this.sendId = (this.sendId || 0) + 1;
+    const sendId = this.sendId;
+    const stillCurrent = () => sendId === this.sendId;
 
     // Hide welcome section and show messages
     this.showMessagesContainer();
@@ -674,6 +682,7 @@ class ChatBot {
       // the model is still loading, it keeps loading for the next question.
       {
         const early = await lookup;
+        if (!stillCurrent()) return;
         if (early.quickAnswer) {
           this.hideTypingIndicator();
           const bubble = this.addMessage('', 'bot');
@@ -690,6 +699,7 @@ class ChatBot {
       }
 
       const engine = await this.loadEngine();
+      if (!stillCurrent()) return;
       const { facts, sources, calculation } = await lookup;
       const messages = [
         { role: 'system', content: SYSTEM_PROMPT },
@@ -733,6 +743,8 @@ class ChatBot {
       this.isTyping = false;
       this.handleInputChange();
     } catch (error) {
+      // A question that was let go for a newer one has nothing to show.
+      if (!stillCurrent()) return;
       this.hideTypingIndicator();
       this.isTyping = false;
       this.handleInputChange();
@@ -1157,8 +1169,19 @@ class ChatBot {
     return bubble;
   }
 
+  // Let go of the question that's waiting for the model, for a newer one.
+  stopWaiting() {
+    this.sendId = (this.sendId || 0) + 1;
+    this.hideTypingIndicator();
+    this.addMessage(
+      "I stopped waiting on that question so I could answer your new one. The AI model is still loading, so you can ask it again in a moment.",
+      'bot'
+    );
+  }
+
   showTypingIndicator() {
     this.isTyping = true;
+    this.waitingForModel = true;
     this.sendBtn.disabled = true;
     
     const typingElement = document.createElement('div');
@@ -1185,6 +1208,7 @@ class ChatBot {
 
   hideTypingIndicator() {
     this.isTyping = false;
+    this.waitingForModel = false;
     this.handleInputChange();
     
     const typingElement = this.messages.querySelector('.typing');
