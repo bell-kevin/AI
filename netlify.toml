@@ -1,6 +1,4 @@
+# The site now lives on GitHub Pages. This file only keeps the old Netlify
+# site serving the same page until the domain moves; it can be deleted then.
 [build]
   publish = "public"
-  functions = "netlify/functions"
-
-[build.environment]
-  NODE_VERSION = "22"

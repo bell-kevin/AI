@@ -785,3 +785,23 @@ body {
 [data-theme="dark"] .loading-overlay {
   background: rgba(0, 0, 0, 0.7);
 }
+/* Model download progress */
+.model-progress {
+  display: none;
+  height: 4px;
+  margin-top: 0.5rem;
+  border-radius: 2px;
+  background: var(--border-color, rgba(128, 128, 128, 0.25));
+  overflow: hidden;
+}
+
+.model-progress.visible {
+  display: block;
+}
+
+.model-progress-fill {
+  width: 0;
+  height: 100%;
+  background: var(--primary-color, #2563eb);
+  transition: width 0.3s ease;
+}
