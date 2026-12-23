@@ -812,3 +812,14 @@ body {
   background: var(--primary-color, #2563eb);
   transition: width 0.3s ease;
 }
+
+/* Moving bar while waiting for the first download numbers */
+.model-progress.indeterminate .model-progress-fill {
+  width: 30%;
+  animation: progressSlide 1.2s ease-in-out infinite;
+}
+
+@keyframes progressSlide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(340%); }
+}

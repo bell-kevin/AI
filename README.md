@@ -7,7 +7,7 @@ https://bell-kevin.github.io/ai/
 A free AI chatbot that runs entirely in your web browser. There is no server and no API key: the page downloads a small open model once, stores it in the browser's cache, and answers on your own device using [WebLLM](https://github.com/mlc-ai/web-llm) and WebGPU.
 
 ## How it works
-- **Model:** computers get [Qwen3.5 2B](https://huggingface.co/mlc-ai/Qwen3.5-2B-q4f16_1-MLC) (about 1 GB, downloaded once). Phones and low-memory devices get Qwen3.5 0.8B (about 500 MB), and computers fall back to it if the bigger model won't load.
+- **Model:** computers get [Qwen3.5 2B](https://huggingface.co/mlc-ai/Qwen3.5-2B-q4f16_1-MLC) (about 1 GB, downloaded once). Phones and low-memory devices get Qwen3.5 0.8B (about 450 MB), and computers fall back to it if the bigger model won't load.
 - **First visit:** the download starts when you tap the message box or a suggestion, and a progress bar shows how far along it is. Later visits load the model from the browser's cache.
 - **Replies** stream in word by word, and nothing you type leaves your device.
 - **Browsers:** WebGPU is needed, so use a recent Chrome or Edge, Chrome on Android, or Safari 26 or newer. Other browsers see a message explaining this.

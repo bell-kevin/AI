@@ -4,7 +4,7 @@
 const WEBLLM_URL = 'https://esm.run/@mlc-ai/web-llm@0.2.89';
 const MODELS = {
   large: { id: 'Qwen3.5-2B-q4f16_1-MLC', label: 'Qwen3.5 2B', size: 'about 1 GB' },
-  small: { id: 'Qwen3.5-0.8B-q4f16_1-MLC', label: 'Qwen3.5 0.8B', size: 'about 500 MB' },
+  small: { id: 'Qwen3.5-0.8B-q4f16_1-MLC', label: 'Qwen3.5 0.8B', size: 'about 450 MB' },
 };
 const SYSTEM_PROMPT =
   'You are a friendly, helpful assistant on Kevin Bell\'s website. ' +
@@ -23,6 +23,29 @@ function errorText(err) {
 
 function isNoGpuError(err) {
   return /compatible GPU|WebGPU is not available/i.test(errorText(err));
+}
+
+function isNetworkError(err) {
+  return /NetworkError|network error|Failed to fetch|Load failed|ERR_/i.test(errorText(err));
+}
+
+const NETWORK_RETRIES = 3;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Turn WebLLM's progress text into something short and readable.
+function describeProgress(report, model, cached) {
+  const text = (report && report.text) || '';
+  const match = text.match(/(\d+)MB (fetched|loaded)\. (\d+)% completed/);
+  if (match) {
+    const [, mb, kind, pct] = match;
+    return kind === 'fetched'
+      ? { text: `Downloading ${model.label}: ${mb} MB of ${model.size.replace('about ', '~')} (${pct}%)`, progress: pct / 100 }
+      : { text: `Loading ${model.label} into memory... ${pct}%`, progress: pct / 100 };
+  }
+  if (/Finish loading/i.test(text)) {
+    return { text: `Starting ${model.label}...`, progress: 1 };
+  }
+  return { text: cached ? `Loading ${model.label}...` : `Starting download of ${model.label} (${model.size})...`, progress: -1 };
 }
 
 function isStorageError(err) {
@@ -267,19 +290,34 @@ class ChatBot {
         const { model, cacheBackend } = attempts[i];
         const isStorageRetry = cacheBackend === 'indexeddb';
         if (isStorageRetry && !isStorageError(lastError)) continue;
-        try {
-          return await this.loadModel(webllm, model, cacheBackend);
-        } catch (err) {
-          lastError = err;
-          console.warn(`Could not load ${model.id} (${cacheBackend})`, err);
-          // Without a usable GPU, the smaller model won't load either.
-          if (isNoGpuError(err)) break;
+
+        // A dropped connection on a big download is common on phones. Files
+        // that finished are already saved, so trying again picks up from
+        // there instead of starting over.
+        for (let tryNumber = 1; tryNumber <= NETWORK_RETRIES; tryNumber++) {
+          try {
+            return await this.loadModel(webllm, model, cacheBackend);
+          } catch (err) {
+            lastError = err;
+            console.warn(`Could not load ${model.id} (${cacheBackend}, try ${tryNumber})`, err);
+            if (!isNetworkError(err) || tryNumber === NETWORK_RETRIES) break;
+            this.setStatus(`Connection dropped, trying again (${tryNumber + 1} of ${NETWORK_RETRIES})...`, -1);
+            await sleep(2000 * tryNumber);
+          }
         }
+        // Without a usable GPU, or with a connection that keeps failing, the
+        // smaller model won't load either.
+        if (isNoGpuError(lastError) || isNetworkError(lastError)) break;
       }
 
       const err = lastError || new Error('Could not load the AI model');
       if (isNoGpuError(err)) {
         err.userMessage = NO_WEBGPU_MESSAGE + browserHint();
+      } else if (isNetworkError(err)) {
+        err.userMessage =
+          "Sorry, the AI model's download kept getting interrupted. Please check your internet " +
+          'connection and try again. A VPN, ad blocker or private DNS setting can also block the ' +
+          "site the model downloads from (huggingface.co)." + errorDetails(err);
       } else if (isStorageError(err)) {
         err.userMessage =
           "Sorry, this browser didn't give the page enough storage space to save the AI model. " +
@@ -307,8 +345,8 @@ class ChatBot {
     const attempt = ++this.loadAttempt;
     const appConfig = { ...webllm.prebuiltAppConfig, cacheBackend };
     const cached = await webllm.hasModelInCache(model.id, appConfig).catch(() => false);
-    const label = cached ? `Loading ${model.label}` : `Downloading ${model.label} (${model.size}, one time)`;
-    this.setStatus(`${label}...`, 0);
+    const start = describeProgress(null, model, cached);
+    this.setStatus(start.text, start.progress);
 
     const worker = new Worker(new URL('worker.js', window.location.href), { type: 'module' });
     // WebLLM doesn't notice if the worker itself fails to start, so listen
@@ -326,8 +364,8 @@ class ChatBot {
           initProgressCallback: (report) => {
             // Progress messages can still arrive after a failed attempt.
             if (attempt !== this.loadAttempt) return;
-            const pct = Math.round((report.progress || 0) * 100);
-            this.setStatus(`${label}... ${pct}%`, report.progress || 0);
+            const update = describeProgress(report, model, cached);
+            this.setStatus(update.text, update.progress);
           },
         }),
         workerFailed,
@@ -347,10 +385,16 @@ class ChatBot {
   setStatus(text, progress) {
     if (this.modelStatus) this.modelStatus.textContent = text;
     if (!this.progressBar) return;
+    // progress: null hides the bar, -1 shows a moving bar while waiting
+    // for the first numbers, and 0 to 1 fills it.
     if (progress === null || progress === undefined) {
-      this.progressBar.classList.remove('visible');
+      this.progressBar.classList.remove('visible', 'indeterminate');
+    } else if (progress < 0) {
+      this.progressBar.classList.add('visible', 'indeterminate');
+      this.progressFill.style.width = '';
     } else {
       this.progressBar.classList.add('visible');
+      this.progressBar.classList.remove('indeterminate');
       this.progressFill.style.width = `${Math.round(progress * 100)}%`;
     }
     const typingLabel = this.messages.querySelector('.typing .typing-indicator span');
