@@ -524,6 +524,10 @@ body {
   overflow-wrap: anywhere;
 }
 
+.message-calculated i {
+  margin-right: 0.125rem;
+}
+
 .message-sources a {
   color: inherit;
   text-decoration: underline;

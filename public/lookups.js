@@ -55,7 +55,10 @@ const WORD_OPERATORS = [
 // Turns "what is 15% of 80" into "15%*80" and "12 squared" into "12^2".
 function normalizeMath(text) {
   let s = ` ${text.toLowerCase().replace(/,(?=\d{3}\b)/g, '')} `;
-  s = s.replace(/(\d+(?:\.\d+)?)\s*(?:%|percent)\s+of\s+/g, '$1%*');
+  // "$45.50" is just 45.50 to the calculator.
+  s = s.replace(/\$(?=\d)/g, '');
+  // "15% of 90" and "a 20% tip on 45" both mean multiply.
+  s = s.replace(/(\d+(?:\.\d+)?)\s*(?:%|percent)\s+(?:tip\s+)?(?:of|on)\s+/g, '$1%*');
   s = s.replace(/\bsquare root of\s+(\d+(?:\.\d+)?)/g, 'sqrt($1)');
   s = s.replace(/(\d+(?:\.\d+)?)\s+squared\b/g, '$1^2');
   s = s.replace(/(\d+(?:\.\d+)?)\s+cubed\b/g, '$1^3');
@@ -162,6 +165,8 @@ export function mathFact(question) {
     const expr = raw.trim();
     // A date like 12/25/2026 isn't a division.
     if (/^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(expr)) continue;
+    // A percentage alone ("20%") isn't a sum worth showing.
+    if (/^-?\s*[\d.]+\s*%$/.test(expr)) continue;
     // Needs an operator between numbers, so "2026" or "3.5" alone don't count.
     if (!/\d\s*[-+*/^%]\s*[\d(.s-]|sqrt|\d%/.test(expr)) continue;
     const tokens = tokenize(expr);
@@ -558,7 +563,8 @@ async function wikipediaFact(subject) {
 
 // ---------- All together ----------
 
-// Returns { facts: [strings for the model], sources: [{label, url}] }.
+// Returns { facts: [strings for the model], sources: [{label, url}],
+// calculation: "15% × 90 = 13.5" or null }.
 // Questions where today's date matters. Without this check the model tends to
 // mention the date in every answer.
 const DATE_CUE =
@@ -570,6 +576,13 @@ export async function lookUp(question) {
 
   const math = mathFact(question);
   if (math) facts.push(math);
+  // The same sum, written for people, for the "Calculated" line under the answer.
+  const calculation = math
+    ? math
+        .replace(/^Calculator: /, '')
+        .replace(/\s*\*\s*/g, ' × ')
+        .replace(/\s*\/\s*/g, ' ÷ ')
+    : null;
 
   const jobs = [];
   const word = wordFromQuestion(question);
@@ -613,5 +626,5 @@ export async function lookUp(question) {
   // Give the date when the question is about time, or when a looked-up fact
   // (like "is the current president") depends on today's date.
   if (DATE_CUE.test(question) || sources.length) facts.unshift(dateFact());
-  return { facts, sources };
+  return { facts, sources, calculation };
 }
