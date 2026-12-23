@@ -337,7 +337,10 @@ async function geocodeName(name) {
   const url =
     'https://geocoding-api.open-meteo.com/v1/search?count=10&language=en&format=json&name=' +
     encodeURIComponent(name);
-  const data = await fetchJson(url);
+  // One more try if the connection drops, since a missed place means no weather.
+  const data = await fetchJson(url).catch((err) =>
+    /HTTP \d/.test(String(err)) ? Promise.reject(err) : fetchJson(url)
+  );
   return data.results || [];
 }
 
