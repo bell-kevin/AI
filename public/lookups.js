@@ -871,8 +871,8 @@ export function isOnlyMath(question) {
 export async function lookUp(question) {
   const facts = [];
   const sources = [];
-  // A finished answer for a plain weather question, so the page can reply
-  // before the model has loaded.
+  // A finished answer for a plain question, which the page shows without
+  // waiting for the model.
   let quickAnswer = null;
 
   // Date and time questions are answered from the device's clock.

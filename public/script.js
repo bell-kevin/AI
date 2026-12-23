@@ -15,7 +15,7 @@ const SYSTEM_PROMPT =
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
 // Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-23j';
+const ASSET_VERSION = '2026-12-23k';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
@@ -664,12 +664,14 @@ class ChatBot {
       const lookup = this.lookUp(message);
       const engineReady = this.loadEngine();
 
-      // A plain weather, word, math or "who is" question gets its answer
-      // straight from the lookup while the model is still loading, which can
-      // take a minute on a phone. The model keeps loading for the next question.
-      if (!this.engine) {
+      // A plain question about the weather, a word, a calculation, a unit
+      // conversion, the date or time, or who someone is gets its answer
+      // straight from the lookup, loaded model or not: the model would only
+      // reword the same facts, and on a phone that takes several seconds. If
+      // the model is still loading, it keeps loading for the next question.
+      {
         const early = await lookup;
-        if (early.quickAnswer && !this.engine) {
+        if (early.quickAnswer) {
           engineReady.catch(() => {});
           this.hideTypingIndicator();
           const bubble = this.addMessage('', 'bot');
