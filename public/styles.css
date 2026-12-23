@@ -379,6 +379,18 @@ body {
   text-align: left;
 }
 
+.message-sources {
+  font-size: 0.75rem;
+  color: var(--text-tertiary);
+  margin-top: 0.375rem;
+  overflow-wrap: anywhere;
+}
+
+.message-sources a {
+  color: inherit;
+  text-decoration: underline;
+}
+
 /* Typing Indicator */
 .typing-indicator {
   display: flex;
