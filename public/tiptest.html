@@ -1,0 +1,12 @@
+<!DOCTYPE html><meta charset="utf-8"><title>tip test</title><pre id="out">running</pre>
+<script type="module">
+import { lookUp } from './lookups.js?v=tiptest';
+const qs = ["What's the weather this weekend?", "When is sunset today?", "Convert 100 dollars to euros", "Who was George Washington?", "What does ephemeral mean?", "Who was Benjamin Franklin?", "Convert 50 euros to dollars", "Who was Abraham Lincoln?", "What does serendipity mean?", "Who was Thomas Jefferson?", "What's the weather today?", "Who was Harriet Tubman?", "What does ubiquitous mean?", "Who was Thomas Edison?", "When is sunrise tomorrow?", "Who was Martin Luther King Jr.?", "What does quixotic mean?", "Who was Amelia Earhart?", "Convert 20 pounds to dollars", "Who was Theodore Roosevelt?", "What does resilient mean?", "Who was Rosa Parks?", "What's the weather tomorrow?", "Who was Frederick Douglass?", "What does eloquent mean?", "Who was Neil Armstrong?", "Who was Mark Twain?", "What does petrichor mean?", "Who was Susan B. Anthony?", "Convert 100 dollars to Canadian dollars", "Who was John F. Kennedy?", "What does melancholy mean?", "Who was Alexander Hamilton?", "When is sunset tomorrow?", "Who was Sacagawea?", "What does gregarious mean?", "Who was Franklin D. Roosevelt?", "Convert 100 dollars to yen", "Who was Helen Keller?", "What does nostalgia mean?", "Who was Paul Revere?", "Who was Jackie Robinson?", "What does tenacious mean?", "Who was George Washington Carver?", "Convert 100 dollars to Mexican pesos", "Who was Clara Barton?", "What does whimsical mean?", "Who was Eleanor Roosevelt?", "Who was Marie Curie?", "Who was Ulysses S. Grant?", "Who was Walt Disney?", "Who was Babe Ruth?", "Who was Sally Ride?", "Who was John Adams?", "Who was Louis Armstrong?"];
+const out = [];
+for (const q of qs) {
+  let r; try { r = await lookUp(q); } catch (e) { r = {}; }
+  const src = (r.sources || []).map((s) => s.label).join(', ');
+  out.push((r.quickAnswer ? 'OK ' : 'NO ') + q + ' => ' + (r.quickAnswer || '').slice(0, 70).replace(/\n/g, ' ') + ' [' + src + ']');
+}
+document.getElementById('out').textContent = 'DONE ' + out.filter((l) => l.startsWith('NO')).length + ' failed\n' + out.join('\n');
+</script>
