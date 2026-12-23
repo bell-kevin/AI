@@ -15,7 +15,7 @@ const SYSTEM_PROMPT =
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
 // Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-23m';
+const ASSET_VERSION = '2026-12-23o';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
@@ -183,9 +183,138 @@ async function downloadFile(url, expectedSize, onBytes, signal, onRetry = () => 
   }
 }
 
+// ---------- Downloading with the screen off ----------
+//
+// Phones pause a page's scripts when the screen turns off, which pauses our
+// own downloader. Where the browser supports Background Fetch (Chrome on
+// Android and desktop), the browser itself downloads the files, with a
+// notification, and sw.js saves them. Elsewhere a screen wake lock keeps the
+// screen from turning off on its own while the page downloads.
+
+let serviceWorkerReady = null;
+function registerServiceWorker() {
+  if (!('serviceWorker' in navigator) || !('BackgroundFetchManager' in window)) return null;
+  if (!serviceWorkerReady) {
+    serviceWorkerReady = navigator.serviceWorker
+      .register('sw.js', { updateViaCache: 'none' })
+      .then(async (registration) => {
+        const worker = registration.active || registration.waiting || registration.installing;
+        if (worker && worker.state !== 'activated') {
+          await new Promise((resolve) => {
+            worker.addEventListener('statechange', () => worker.state === 'activated' && resolve());
+          });
+        }
+        return registration;
+      })
+      .catch((err) => {
+        console.warn('Service worker not available', err);
+        return null;
+      });
+  }
+  return serviceWorkerReady;
+}
+
+// Ask the browser to download the files itself. Resolves once they're saved,
+// or once the browser gives up, after which the page downloads what's left.
+async function backgroundFetchModel(model, missing, savedBytes, total, onProgress, cache) {
+  const registration = await registerServiceWorker();
+  if (!registration || !registration.backgroundFetch) return false;
+  const id = `model-${model.id}`;
+  let fetchJob;
+  try {
+    fetchJob = await registration.backgroundFetch.get(id);
+    if (!fetchJob) {
+      fetchJob = await registration.backgroundFetch.fetch(
+        id,
+        missing.map((file) => file.url),
+        {
+          title: `Downloading ${model.label} for the AI assistant`,
+          downloadTotal: missing.reduce((sum, file) => sum + file.size, 0),
+        }
+      );
+    }
+  } catch (err) {
+    // For example, the visitor blocked downloads, or storage is short.
+    console.warn('Background download not available', err);
+    return false;
+  }
+
+  const allSaved = async () => {
+    const keys = new Set((await cache.keys()).map((request) => request.url));
+    return missing.every((file) => keys.has(file.url));
+  };
+  return new Promise((resolve) => {
+    let finished = false;
+    let doneAt = 0;
+    const finish = (value) => {
+      if (finished) return;
+      finished = true;
+      clearInterval(timer);
+      navigator.serviceWorker.removeEventListener('message', onMessage);
+      resolve(value);
+    };
+    const check = async () => {
+      if (finished) return;
+      onProgress(Math.min(total, savedBytes + fetchJob.downloaded), total, false, true);
+      if (await allSaved()) return finish(true);
+      // The browser gave up; sw.js has saved what arrived.
+      if (fetchJob.result === 'failure') setTimeout(() => finish(false), 1500);
+      // The browser finished but the files never showed up in storage, for
+      // example because saving them failed while this page wasn't open to hear.
+      if (fetchJob.result === 'success') {
+        if (!doneAt) doneAt = Date.now();
+        else if (Date.now() - doneAt > 30000) finish(false);
+      }
+    };
+    const onMessage = (event) => {
+      if (event.data && event.data.type === 'model-download-saved' && event.data.id === id) {
+        check().then(() => finish(!event.data.failed));
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onMessage);
+    fetchJob.addEventListener('progress', check);
+    const timer = setInterval(check, 2000);
+    check();
+  });
+}
+
+let wakeLock = null;
+let wantWakeLock = false;
+async function holdScreenOn(on) {
+  wantWakeLock = on;
+  if (!('wakeLock' in navigator)) return;
+  if (!on) {
+    if (wakeLock) wakeLock.release().catch(() => {});
+    wakeLock = null;
+    return;
+  }
+  if (wakeLock || document.visibilityState !== 'visible') return;
+  try {
+    wakeLock = await navigator.wakeLock.request('screen');
+    wakeLock.addEventListener('release', () => {
+      wakeLock = null;
+    });
+  } catch {
+    // Low battery mode or a browser that refuses; the download still resumes.
+  }
+}
+// The browser drops the lock when the page is hidden; take it again on return.
+document.addEventListener('visibilitychange', () => {
+  if (wantWakeLock && document.visibilityState === 'visible') holdScreenOn(true);
+});
+
 // Download every weight file of a model that isn't saved yet. onProgress gets
 // (bytes done, total bytes, retrying) as it goes.
 async function prefetchModel(webllm, model, onProgress) {
+  try {
+    await holdScreenOn(true);
+    await prefetchModelFiles(webllm, model, onProgress);
+  } finally {
+    holdScreenOn(false);
+  }
+}
+
+async function prefetchModelFiles(webllm, model, onProgress) {
   if (typeof caches === 'undefined') return;
   const base = modelBaseUrl(webllm, model);
   const cache = await caches.open(MODEL_CACHE_NAME);
@@ -204,12 +333,20 @@ async function prefetchModel(webllm, model, onProgress) {
     size: record.nbytes,
   }));
 
-  const saved = new Set((await cache.keys()).map((request) => request.url));
-  const missing = files.filter((file) => !saved.has(file.url));
+  let saved = new Set((await cache.keys()).map((request) => request.url));
+  let missing = files.filter((file) => !saved.has(file.url));
   if (!missing.length) return;
 
   const total = files.reduce((sum, file) => sum + file.size, 0);
   let done = files.filter((file) => saved.has(file.url)).reduce((sum, file) => sum + file.size, 0);
+  onProgress(done, total);
+
+  if (await backgroundFetchModel(model, missing, done, total, onProgress, cache)) return;
+  // Download whatever the browser didn't, ourselves.
+  saved = new Set((await cache.keys()).map((request) => request.url));
+  missing = files.filter((file) => !saved.has(file.url));
+  if (!missing.length) return;
+  done = files.filter((file) => saved.has(file.url)).reduce((sum, file) => sum + file.size, 0);
   onProgress(done, total);
 
   // Biggest files first, so the 254 MB one isn't left for last on its own.
@@ -513,6 +650,8 @@ function browserHint() {
 
 class ChatBot {
   constructor() {
+    // Ready ahead of time, so a download can run with the screen off.
+    registerServiceWorker();
     this.engine = null;
     this.enginePromise = null;
     this.model = null;
@@ -974,7 +1113,7 @@ class ChatBot {
     let haveWeights = cached;
     if (!cached && cacheBackend === 'cache') {
       try {
-        await prefetchModel(webllm, model, (done, total, retrying) => {
+        await prefetchModel(webllm, model, (done, total, retrying, background) => {
           if (attempt !== this.loadAttempt) return;
           const report = {
             text: `${Math.round(done / 1048576)}MB fetched. ${Math.min(100, Math.floor((done * 100) / total))}% completed`,
@@ -983,7 +1122,9 @@ class ChatBot {
           // Say so when the connection dropped, so a pause doesn't look stuck.
           const text = retrying
             ? `Connection dropped at ${Math.round(done / 1048576)} MB, picking up where it left off...`
-            : update.text;
+            : background
+              ? `${update.text}. It keeps going with the screen off.`
+              : update.text;
           this.setStatus(text, update.progress);
         });
       } catch (err) {
