@@ -210,7 +210,13 @@ async function prefetchModel(webllm, model, onProgress) {
         if (controller.signal.aborted) return;
         await cache.put(
           file.url,
-          new Response(blob, { headers: { 'Content-Type': 'application/octet-stream' } })
+          new Response(blob, {
+            headers: {
+              'Content-Type': 'application/octet-stream',
+              // Lets the storage view measure the file without reading it.
+              'Content-Length': String(blob.size),
+            },
+          })
         );
       } catch (err) {
         if (!controller.signal.aborted) {
@@ -222,6 +228,152 @@ async function prefetchModel(webllm, model, onProgress) {
     }
   };
   await Promise.all(Array.from({ length: PARALLEL_DOWNLOADS }, worker));
+}
+
+// ---------- Saved model files ----------
+//
+// WebLLM saves model files in the browser's Cache API, or in IndexedDB if the
+// Cache API ran out of room, under stores named "webllm/model", "webllm/wasm"
+// and "webllm/config". Without cleanup, a phone could keep the 0.8B after
+// switching to the 2B, or a second copy of a model in the other store.
+
+const STORE_PREFIX = 'webllm/';
+// A model that downloaded but couldn't run on this device (for example, not
+// enough graphics memory) is skipped for a while, so the page doesn't download
+// it again on every visit only to fall back again.
+const SKIP_KEY = 'ai-assistant-skip-model';
+const SKIP_DAYS = 30;
+
+function skippedModelId() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SKIP_KEY) || 'null');
+    return saved && saved.until > Date.now() ? saved.id : null;
+  } catch {
+    return null;
+  }
+}
+
+function skipModel(model) {
+  try {
+    localStorage.setItem(
+      SKIP_KEY,
+      JSON.stringify({ id: model.id, until: Date.now() + SKIP_DAYS * 86400000 })
+    );
+  } catch {
+    // Private browsing can block localStorage. Not worth failing over.
+  }
+}
+
+async function modelStoreNames() {
+  if (typeof caches === 'undefined') return [];
+  return (await caches.keys()).filter((name) => name.startsWith(STORE_PREFIX));
+}
+
+// Every site on bell-kevin.github.io shares this browser storage, so only
+// files of this chatbot's own models are ever touched. A file belongs to a
+// model when its address has the model's name in it (its download folder and
+// its compiled program both do).
+function modelOfUrl(url) {
+  return Object.values(MODELS).find((model) => url.includes(model.id)) || null;
+}
+
+// The WebLLM IndexedDB stores that exist. Only browsers that can list their
+// databases are checked, so nothing new is created just to look.
+async function indexedDbStoreNames() {
+  if (typeof indexedDB === 'undefined' || !indexedDB.databases) return [];
+  try {
+    return (await indexedDB.databases())
+      .map((db) => db.name)
+      .filter((name) => name && name.startsWith(STORE_PREFIX));
+  } catch {
+    return [];
+  }
+}
+
+// Remove a model's files from the IndexedDB stores, if any exist.
+async function deleteFromIndexedDb(webllm, model) {
+  if (!(await indexedDbStoreNames()).length) return;
+  await webllm
+    .deleteModelAllInfoInCache(model.id, { ...webllm.prebuiltAppConfig, cacheBackend: 'indexeddb' })
+    .catch(() => {});
+}
+
+// Whether any of this chatbot's model files are saved in IndexedDB.
+async function hasIndexedDbCopy() {
+  for (const name of await indexedDbStoreNames()) {
+    const found = await new Promise((resolve) => {
+      const open = indexedDB.open(name);
+      open.onerror = () => resolve(false);
+      open.onsuccess = () => {
+        const db = open.result;
+        if (!db.objectStoreNames.contains('urls')) {
+          db.close();
+          return resolve(false);
+        }
+        const request = db.transaction('urls').objectStore('urls').getAllKeys();
+        request.onsuccess = () => {
+          db.close();
+          resolve(request.result.some((key) => modelOfUrl(String(key))));
+        };
+        request.onerror = () => {
+          db.close();
+          resolve(false);
+        };
+      };
+    });
+    if (found) return true;
+  }
+  return false;
+}
+
+// Delete this chatbot's saved files except those of the models in keepModels.
+// Only the store WebLLM is using keeps anything; a copy in the other store is
+// never read again, so it all goes. Returns the bytes removed from the Cache API.
+async function removeUnusedModelFiles(webllm, keepModels, cacheBackend) {
+  let removed = 0;
+  for (const name of await modelStoreNames()) {
+    const cache = await caches.open(name);
+    for (const request of await cache.keys()) {
+      const owner = modelOfUrl(request.url);
+      if (!owner) continue;
+      if (cacheBackend === 'cache' && keepModels.includes(owner)) continue;
+      const response = await cache.match(request);
+      removed += Number((response && response.headers.get('Content-Length')) || 0);
+      await cache.delete(request);
+    }
+  }
+  for (const model of Object.values(MODELS)) {
+    if (cacheBackend === 'indexeddb' && keepModels.includes(model)) continue;
+    await deleteFromIndexedDb(webllm, model);
+  }
+  return removed;
+}
+
+// How much this chatbot's saved model files take up in the Cache API, by model.
+async function measureModelFiles() {
+  const byModel = new Map();
+  let total = 0;
+  for (const name of await modelStoreNames()) {
+    const cache = await caches.open(name);
+    for (const request of await cache.keys()) {
+      const model = modelOfUrl(request.url);
+      if (!model) continue;
+      const response = await cache.match(request);
+      if (!response) continue;
+      let size = Number(response.headers.get('Content-Length') || 0);
+      if (!size) size = (await response.blob()).size;
+      byModel.set(model.label, (byModel.get(model.label) || 0) + size);
+      total += size;
+    }
+  }
+  return { byModel, total, indexedDbCopy: await hasIndexedDbCopy() };
+}
+
+function formatBytes(bytes) {
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(2)} GB`;
+  if (bytes >= 1e6) return `${Math.round(bytes / 1e6)} MB`;
+  if (bytes >= 1e3) return `${Math.round(bytes / 1e3)} KB`;
+  return `${bytes} bytes`;
 }
 
 // Turn WebLLM's progress text into something short and readable.
@@ -362,6 +514,11 @@ class ChatBot {
     // Header elements
     this.themeToggle = document.getElementById('themeToggle');
     this.clearChat = document.getElementById('clearChat');
+    this.storageBtn = document.getElementById('storageBtn');
+    this.storagePanel = document.getElementById('storagePanel');
+    this.storageSummary = document.getElementById('storageSummary');
+    this.storageClearBtn = document.getElementById('storageClearBtn');
+    this.storageCloseBtn = document.getElementById('storageCloseBtn');
     
     // Input elements
     this.charCount = document.getElementById('charCount');
@@ -381,6 +538,23 @@ class ChatBot {
     
     // Header actions
     this.themeToggle.addEventListener('click', () => this.toggleTheme());
+    this.storageBtn.addEventListener('click', () =>
+      this.storagePanel.hidden ? this.openStoragePanel() : this.closeStoragePanel()
+    );
+    this.storageCloseBtn.addEventListener('click', () => this.closeStoragePanel());
+    this.storageClearBtn.addEventListener('click', () => this.clearDownloadedModels());
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !this.storagePanel.hidden) this.closeStoragePanel();
+    });
+    document.addEventListener('click', (e) => {
+      if (
+        !this.storagePanel.hidden &&
+        !this.storagePanel.contains(e.target) &&
+        !this.storageBtn.contains(e.target)
+      ) {
+        this.closeStoragePanel();
+      }
+    });
     this.clearChat.addEventListener('click', () => this.clearConversation());
     
     // Suggestion chips
@@ -592,7 +766,9 @@ class ChatBot {
       }
 
       const webllm = await import(WEBLLM_URL);
-      const models = [MODELS.large, MODELS.small];
+      // Skip a model that downloaded but couldn't run here recently.
+      const skipped = skippedModelId();
+      const models = [MODELS.large, MODELS.small].filter((m) => m.id !== skipped);
 
       // Try each model with the browser's Cache API first. If the browser runs
       // out of room for it there, try again with IndexedDB, which some
@@ -628,6 +804,16 @@ class ChatBot {
         // else, a download that keeps failing included, is worth trying the
         // smaller model for: it is under half the size and may already be saved.
         if (isNoGpuError(lastError)) break;
+        // The model's files are saved but it couldn't run here, likely for lack
+        // of graphics memory. Remember that, so later visits don't download it
+        // again only to fail the same way.
+        if (
+          model === MODELS.large &&
+          !isNetworkError(lastError) &&
+          !isStorageError(lastError)
+        ) {
+          skipModel(model);
+        }
         const next = attempts.slice(i + 1).find((a) => a.cacheBackend === 'cache');
         if (next && next.model !== model && !isStorageError(lastError)) {
           this.setStatus(`Couldn't load ${model.label}, switching to ${next.model.label}...`, -1);
@@ -716,13 +902,98 @@ class ChatBot {
       ]);
       this.engine = engine;
       this.model = model;
+      this.worker = worker;
+      this.cacheBackend = cacheBackend;
       this.setStatus(`Running ${model.label} in your browser`, null);
+      // Clean up in the background; a failure here never affects the chat.
+      this.cleanUpModelFiles(webllm, model, cacheBackend).catch((err) =>
+        console.warn('Could not remove unused model files', err)
+      );
       return engine;
     } catch (err) {
       this.loadAttempt++;
       worker.terminate();
       // Errors from the worker can arrive as plain strings.
       throw err instanceof Error ? err : new Error(String(err));
+    }
+  }
+
+  // Once a model runs, remove what it doesn't need: other copies in the other
+  // store, and other models when they aren't worth keeping. The 2B's saved
+  // files are kept while the 0.8B is only standing in for it after a failed
+  // download, so the next visit can finish the 2B instead of starting over.
+  async cleanUpModelFiles(webllm, model, cacheBackend) {
+    const keep = [model];
+    const standingIn = model === MODELS.small && skippedModelId() !== MODELS.large.id;
+    if (standingIn) keep.push(MODELS.large);
+    const removed = await removeUnusedModelFiles(webllm, keep, cacheBackend);
+    if (removed) console.info(`Removed ${formatBytes(removed)} of unused model files`);
+  }
+
+  async openStoragePanel() {
+    this.storagePanel.hidden = false;
+    this.storageBtn.setAttribute('aria-expanded', 'true');
+    this.storageSummary.textContent = 'Checking...';
+    this.storageClearBtn.disabled = true;
+    try {
+      const { byModel, total, indexedDbCopy } = await measureModelFiles();
+      this.storageSummary.replaceChildren();
+      if (!total && !indexedDbCopy) {
+        this.storageSummary.textContent = 'No AI models are saved in this browser.';
+        return;
+      }
+      for (const [label, size] of byModel) {
+        const row = document.createElement('div');
+        row.className = 'storage-row';
+        const name = document.createElement('span');
+        name.textContent = label;
+        const amount = document.createElement('span');
+        amount.textContent = formatBytes(size);
+        row.append(name, amount);
+        this.storageSummary.append(row);
+      }
+      if (indexedDbCopy) {
+        const note = document.createElement('div');
+        note.className = 'storage-row';
+        note.textContent = 'Plus a backup copy in IndexedDB';
+        this.storageSummary.append(note);
+      }
+      this.storageClearBtn.disabled = false;
+    } catch (err) {
+      this.storageSummary.textContent = "Couldn't read this browser's storage.";
+      console.warn(err);
+    }
+  }
+
+  closeStoragePanel() {
+    this.storagePanel.hidden = true;
+    this.storageBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  async clearDownloadedModels() {
+    const sure = confirm(
+      'Delete the AI models saved in this browser? The next question will download the model again (about 1 GB).'
+    );
+    if (!sure) return;
+    this.storageClearBtn.disabled = true;
+    this.storageSummary.textContent = 'Deleting...';
+    try {
+      // Stop the running model first, so nothing holds the files open.
+      if (this.engine && this.engine.unload) await this.engine.unload().catch(() => {});
+      if (this.worker) this.worker.terminate();
+      this.engine = null;
+      this.enginePromise = null;
+      this.worker = null;
+      this.loadAttempt++;
+      const webllm = await import(WEBLLM_URL);
+      await removeUnusedModelFiles(webllm, [], 'cache');
+      localStorage.removeItem(SKIP_KEY);
+      this.setStatus('Runs in your browser', null);
+      this.storageSummary.textContent = 'Deleted. No AI models are saved in this browser.';
+      this.showToast('Done', 'Downloaded models deleted', 'success');
+    } catch (err) {
+      this.storageSummary.textContent = "Couldn't delete everything. Please try again.";
+      console.warn(err);
     }
   }
 
