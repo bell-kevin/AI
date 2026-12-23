@@ -79,11 +79,15 @@ function modelBaseUrl(webllm, model) {
 }
 
 // Download one file, resuming with a Range request after a dropped connection.
-async function downloadFile(url, expectedSize, onBytes) {
+async function downloadFile(url, expectedSize, onBytes, signal) {
   let parts = [];
   let pending = [];
   let pendingBytes = 0;
   let received = 0;
+  // The most bytes this file has ever had. The failure count only resets when
+  // a try gets further than that, so a server that keeps sending a wrong-size
+  // file still runs out of tries.
+  let furthest = 0;
   let failuresInARow = 0;
 
   const restart = () => {
@@ -97,7 +101,9 @@ async function downloadFile(url, expectedSize, onBytes) {
   for (;;) {
     let response;
     try {
-      response = await fetch(url, received ? { headers: { Range: `bytes=${received}-` } } : undefined);
+      const options = { signal };
+      if (received) options.headers = { Range: `bytes=${received}-` };
+      response = await fetch(url, options);
       if (received && response.status === 200) {
         // The server sent the whole file instead of the rest of it.
         restart();
@@ -111,7 +117,10 @@ async function downloadFile(url, expectedSize, onBytes) {
         pending.push(value);
         pendingBytes += value.length;
         received += value.length;
-        failuresInARow = 0;
+        if (received > furthest) {
+          furthest = received;
+          failuresInARow = 0;
+        }
         onBytes(value.length);
         if (pendingBytes >= FLUSH_BYTES) {
           parts.push(new Blob(pending));
@@ -129,6 +138,8 @@ async function downloadFile(url, expectedSize, onBytes) {
       }
       return blob;
     } catch (err) {
+      // Another file failed for good, so this download was cancelled.
+      if (signal && signal.aborted) throw err;
       const status = response ? response.status : 0;
       // A missing file or a refused request won't fix itself by trying again.
       if (status >= 400 && status < 500 && status !== 408 && status !== 429) throw err;
@@ -141,6 +152,7 @@ async function downloadFile(url, expectedSize, onBytes) {
           : new DownloadError(`${errorText(err) || 'connection lost'} (${where})`);
       }
       await sleep(Math.min(1000 * 2 ** (failuresInARow - 1), 15000));
+      if (signal && signal.aborted) throw new DownloadError('Download cancelled');
     }
   }
 }
@@ -176,22 +188,33 @@ async function prefetchModel(webllm, model, onProgress) {
 
   // Biggest files first, so the 254 MB one isn't left for last on its own.
   const queue = [...missing].sort((a, b) => b.size - a.size);
-  let failed = false;
+  // When one file fails for good, cancel the others, so they don't keep using
+  // the connection and storage while the page tries the smaller model.
+  const controller = new AbortController();
   const worker = async () => {
-    while (queue.length && !failed) {
+    while (queue.length && !controller.signal.aborted) {
       const file = queue.shift();
       try {
-        const blob = await downloadFile(file.url, file.size, (bytes) => {
-          done += bytes;
-          onProgress(done, total);
-        });
+        const blob = await downloadFile(
+          file.url,
+          file.size,
+          (bytes) => {
+            done += bytes;
+            onProgress(done, total);
+          },
+          controller.signal
+        );
+        if (controller.signal.aborted) return;
         await cache.put(
           file.url,
           new Response(blob, { headers: { 'Content-Type': 'application/octet-stream' } })
         );
       } catch (err) {
-        failed = true;
-        throw err;
+        if (!controller.signal.aborted) {
+          controller.abort();
+          throw err;
+        }
+        return;
       }
     }
   };
