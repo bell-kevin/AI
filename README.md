@@ -1,6 +1,6 @@
 <a name="readme-top"></a>
 
-https://bell-kevin.github.io/AI/
+https://bell-kevin.github.io/ai/
 
 # AI Assistant
 
