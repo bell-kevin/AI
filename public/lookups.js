@@ -726,6 +726,12 @@ async function sunFact(question) {
       fact: place
         ? `Sun times lookup: "${place}" couldn't be matched to a place. Ask the user for the city's name. Don't guess the times.`
         : "Sun times lookup: the browser didn't share the location. Ask the user which city they mean. Don't guess the times.",
+      // Answered right away, so nobody waits on the model just to be asked for a city.
+      quick: isSimpleSunQuestion(question)
+        ? place
+          ? `I couldn't find "${place}". Try the city's full name, like "When is sunset in Salt Lake City, Utah?"`
+          : 'I couldn\'t get your location. Try asking with a city, like "When is sunset in Ogden, Utah?"'
+        : null,
     };
   }
   const data = await fetchJson(
