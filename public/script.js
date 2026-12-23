@@ -780,9 +780,9 @@ const FAMOUS_AMERICANS = [
 // Living people are asked about with "Who is".
 const COMPUTER_PEOPLE = [
   'Who was Alan Turing?', 'Who was Grace Hopper?', 'Who is Linus Torvalds?', 'Who was Dennis Ritchie?',
-  'Who is Tim Berners-Lee?', 'Who is Donald Knuth?', 'Who was John von Neumann?', 'Who is Margaret Hamilton?',
+  'Who is Tim Berners-Lee?', 'Who is Donald Knuth?', 'Who was John von Neumann?', 'Who was Steve Jobs?',
   'Who is Ken Thompson?', 'Who was Edsger Dijkstra?', 'Who is Guido van Rossum?', 'Who was Charles Babbage?',
-  'Who is Bjarne Stroustrup?', 'Who was Claude Shannon?', 'Who is Steve Wozniak?', 'Who was John McCarthy?',
+  'Who is Bjarne Stroustrup?', 'Who was Claude Shannon?', 'Who is Steve Wozniak?', 'Who was Seymour Cray?',
   'Who is Barbara Liskov?', 'Who is James Gosling?', 'Who was Frances Allen?', 'Who is Vint Cerf?',
   'Who is Brian Kernighan?', 'Who was Niklaus Wirth?', 'Who is Richard Stallman?', 'Who was Katherine Johnson?',
   'Who is Bill Gates?', 'Who was John Backus?',
