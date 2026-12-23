@@ -40,6 +40,115 @@ export function dateFact(now = new Date()) {
   return `Today is ${date}, and the time is ${time}${zone ? ` (${zone})` : ''}.`;
 }
 
+// "What time is it?", "What's today's date?", "What day is it?": answered
+// from the device's clock.
+export function dateTimeAnswer(question, now = new Date()) {
+  const q = question.trim().toLowerCase().replace(/['’]/g, '').replace(/[?.!]+$/, '');
+  if (/^(what|whats)( is)? (the )?(current )?time( is it)?( now| right now)?$|^what time is it( now| right now)?$/.test(q)) {
+    return `It's ${now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}.`;
+  }
+  if (
+    /^(what|whats)( is)? (the |todays )?date( today)?$|^what day is (it|today)( today)?$|^what is today$|^whats today$|^(what|whats)( is)? today(s date)?$/.test(q)
+  ) {
+    return `Today is ${now.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}.`;
+  }
+  if (/^what (year|month) is it$/.test(q)) {
+    const year = /year/.test(q);
+    return `It's ${now.toLocaleDateString('en-US', year ? { year: 'numeric' } : { month: 'long', year: 'numeric' })}.`;
+  }
+  return null;
+}
+
+// ---------- Unit conversions ----------
+
+// Each unit: its group and how many base units (meters, grams, liters, m/s) one is.
+const UNITS = {};
+function addUnit(names, group, size, label) {
+  for (const name of names) UNITS[name] = { group, size, label };
+}
+addUnit(['mm', 'millimeter', 'millimeters', 'millimetre', 'millimetres'], 'length', 0.001, 'millimeters');
+addUnit(['cm', 'centimeter', 'centimeters', 'centimetre', 'centimetres'], 'length', 0.01, 'centimeters');
+addUnit(['m', 'meter', 'meters', 'metre', 'metres'], 'length', 1, 'meters');
+addUnit(['km', 'kms', 'kilometer', 'kilometers', 'kilometre', 'kilometres'], 'length', 1000, 'kilometers');
+addUnit(['in', 'inch', 'inches'], 'length', 0.0254, 'inches');
+addUnit(['ft', 'foot', 'feet'], 'length', 0.3048, 'feet');
+addUnit(['yd', 'yard', 'yards'], 'length', 0.9144, 'yards');
+addUnit(['mi', 'mile', 'miles'], 'length', 1609.344, 'miles');
+addUnit(['g', 'gram', 'grams'], 'mass', 1, 'grams');
+addUnit(['kg', 'kgs', 'kilo', 'kilos', 'kilogram', 'kilograms'], 'mass', 1000, 'kilograms');
+addUnit(['oz', 'ounce', 'ounces'], 'mass', 28.349523125, 'ounces');
+addUnit(['lb', 'lbs', 'pound', 'pounds'], 'mass', 453.59237, 'pounds');
+addUnit(['ml', 'milliliter', 'milliliters', 'millilitre', 'millilitres'], 'volume', 0.001, 'milliliters');
+addUnit(['l', 'liter', 'liters', 'litre', 'litres'], 'volume', 1, 'liters');
+addUnit(['tsp', 'teaspoon', 'teaspoons'], 'volume', 0.00492892159375, 'teaspoons');
+addUnit(['tbsp', 'tablespoon', 'tablespoons'], 'volume', 0.01478676478125, 'tablespoons');
+addUnit(['fl oz', 'fluid ounce', 'fluid ounces'], 'volume', 0.0295735295625, 'fluid ounces');
+addUnit(['cup', 'cups'], 'volume', 0.2365882365, 'cups');
+addUnit(['pint', 'pints'], 'volume', 0.473176473, 'pints');
+addUnit(['quart', 'quarts'], 'volume', 0.946352946, 'quarts');
+addUnit(['gal', 'gallon', 'gallons'], 'volume', 3.785411784, 'gallons');
+addUnit(['mph', 'miles per hour'], 'speed', 0.44704, 'miles per hour');
+addUnit(['kph', 'km/h', 'kmh', 'kilometers per hour', 'kilometres per hour'], 'speed', 1 / 3.6, 'kilometers per hour');
+addUnit(['f', '°f', 'fahrenheit', 'degrees f', 'degrees fahrenheit'], 'temperature', 'F', 'degrees Fahrenheit');
+addUnit(['c', '°c', 'celsius', 'centigrade', 'degrees c', 'degrees celsius'], 'temperature', 'C', 'degrees Celsius');
+addUnit(['k', 'kelvin', 'kelvins'], 'temperature', 'K', 'kelvin');
+
+const unitOf = (text) => UNITS[text.trim().toLowerCase().replace(/\s+/g, ' ').replace(/^(a|an|one)\s+/, '')];
+
+function toCelsius(value, unit) {
+  return unit === 'C' ? value : unit === 'F' ? ((value - 32) * 5) / 9 : value - 273.15;
+}
+function fromCelsius(value, unit) {
+  return unit === 'C' ? value : unit === 'F' ? (value * 9) / 5 + 32 : value + 273.15;
+}
+
+// "10 miles to km", "convert 72 F to C", "how many cups in a gallon",
+// "how many feet is 3 meters". Returns { from, to, value, result } or null.
+export function unitConversion(question) {
+  const q = question.trim().toLowerCase().replace(/[?!]+$/, '').replace(/,(?=\d{3}\b)/g, '');
+  const number = '(-?\\d+(?:\\.\\d+)?)';
+  const unit = "([a-z°/][a-z°/ ]*?)";
+  const shapes = [
+    // "convert 10 miles to km", "what is 72 f in c", "10 miles in kilometers"
+    [new RegExp(`^(?:convert |what is |whats |what's |how much is |how many \\w+ (?:is|are) )?${number}\\s*${unit}\\s+(?:to|in|into|as)\\s+${unit}$`), (m) => [m[1], m[2], m[3]]],
+    // "how many cups in a gallon", "how many feet in 3 meters"
+    [new RegExp(`^how many ${unit} (?:are )?(?:in|is|are) (?:a |an |one )?${number}?\\s*${unit}$`), (m) => [m[2] || '1', m[3], m[1]]],
+  ];
+  for (const [pattern, pick] of shapes) {
+    const m = q.match(pattern);
+    if (!m) continue;
+    const [amount, fromText, toText] = pick(m);
+    const from = unitOf(fromText);
+    const to = unitOf(toText);
+    if (!from || !to || from.group !== to.group || from === to) continue;
+    const value = Number(amount);
+    const result =
+      from.group === 'temperature'
+        ? fromCelsius(toCelsius(value, from.size), to.size)
+        : (value * from.size) / to.size;
+    return { value, from: from.label, to: to.label, result };
+  }
+  return null;
+}
+
+// "1 gallon", "1 foot", "1 degree Celsius", but "2 gallons".
+function unitName(label, value) {
+  if (value !== 1) return label;
+  if (label === 'feet') return 'foot';
+  if (/per hour$|^kelvin$/.test(label)) return label;
+  return label.replace(/^degrees/, 'degree').replace(/(inch)es$/, '$1').replace(/s$/, '');
+}
+
+// About 4 significant digits, so small values stay visible ("0.000001
+// kilometers"), and very small ones use powers of ten.
+function roundNice(value) {
+  const size = Math.abs(value);
+  if (size === 0) return '0';
+  if (size >= 100) return (Math.round(value * 10) / 10).toLocaleString('en-US', { maximumFractionDigits: 1 });
+  if (size >= 1e-6) return value.toLocaleString('en-US', { maximumSignificantDigits: 4 });
+  return value.toExponential(3).replace(/\.?0+e/, 'e');
+}
+
 // ---------- Math ----------
 
 const WORD_OPERATORS = [
@@ -719,7 +828,7 @@ async function wikipediaFact(subject, question = '') {
   const url =
     'https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&origin=*' +
     '&generator=search&gsrlimit=3&prop=extracts|info&inprop=url&exintro=1&explaintext=1' +
-    '&exsentences=5&redirects=1&gsrsearch=' +
+    '&exsentences=3&redirects=1&gsrsearch=' +
     encodeURIComponent(subject);
   const data = await fetchJson(url);
   const pages = ((data.query && data.query.pages) || []).sort((a, b) => a.index - b.index);
@@ -765,6 +874,27 @@ export async function lookUp(question) {
   // A finished answer for a plain weather question, so the page can reply
   // before the model has loaded.
   let quickAnswer = null;
+
+  // Date and time questions are answered from the device's clock.
+  const clock = dateTimeAnswer(question);
+  if (clock) {
+    return { facts: [dateFact()], sources: [], calculation: null, quickAnswer: clock };
+  }
+
+  // Unit conversions are worked out here, like the calculator.
+  const conversion = unitConversion(question);
+  if (conversion) {
+    const { value, result } = conversion;
+    const from = unitName(conversion.from, value);
+    const to = unitName(conversion.to, Number(roundNice(result).replace(/,/g, '')));
+    const line = `${roundNice(value)} ${from} = ${roundNice(result)} ${to}`;
+    return {
+      facts: [`Unit conversion: ${line}`],
+      sources: [],
+      calculation: line,
+      quickAnswer: `**${roundNice(result)} ${to}**`,
+    };
+  }
 
   const math = mathFact(question);
   if (math) facts.push(math);
