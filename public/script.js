@@ -1,5 +1,37 @@
+// The AI model runs in the visitor's browser with WebLLM, so there is no
+// server and no API key. Computers get the smarter 2B model; phones and
+// low-memory devices get the smaller 0.8B model, which downloads faster.
+const WEBLLM_URL = 'https://esm.run/@mlc-ai/web-llm@0.2.89';
+const MODELS = {
+  large: { id: 'Qwen3.5-2B-q4f16_1-MLC', label: 'Qwen3.5 2B', size: 'about 1 GB' },
+  small: { id: 'Qwen3.5-0.8B-q4f16_1-MLC', label: 'Qwen3.5 0.8B', size: 'about 500 MB' },
+};
+const SYSTEM_PROMPT =
+  'You are a friendly, helpful assistant on Kevin Bell\'s website. ' +
+  'Answer clearly and keep replies short unless the user asks for detail.';
+// Both models have a 4096-token window. Keep the conversation well under it
+// (roughly 3 characters per token), leaving room for the reply.
+const HISTORY_CHAR_BUDGET = 7500;
+const NO_WEBGPU_MESSAGE =
+  'This chatbot runs the AI right in your browser, and it needs a browser with WebGPU ' +
+  'and a working graphics chip to do that. Please try a recent version of Chrome, Edge ' +
+  'or Safari (version 26 or newer).';
+
+function isSmallDevice() {
+  const ua = navigator.userAgent || '';
+  const mobile =
+    (navigator.userAgentData && navigator.userAgentData.mobile) ||
+    /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+  const lowMemory = navigator.deviceMemory !== undefined && navigator.deviceMemory <= 4;
+  return mobile || lowMemory;
+}
+
 class ChatBot {
   constructor() {
+    this.engine = null;
+    this.enginePromise = null;
+    this.model = null;
+    this.chatHistory = [];
     this.initializeElements();
     this.initializeEventListeners();
     this.initializeTheme();
@@ -23,6 +55,9 @@ class ChatBot {
     
     // Input elements
     this.charCount = document.getElementById('charCount');
+    this.modelStatus = document.getElementById('modelStatus');
+    this.progressBar = document.getElementById('modelProgress');
+    this.progressFill = document.getElementById('modelProgressFill');
     this.attachBtn = document.getElementById('attachBtn');
     
     // Suggestion chips
@@ -51,6 +86,12 @@ class ChatBot {
 
     // Auto-resize textarea
     this.messageInput.addEventListener('input', () => this.autoResizeTextarea());
+
+    // Start downloading the model as soon as the visitor shows interest, so it
+    // is often ready by the time they finish typing.
+    const warmUp = () => this.loadEngine().catch(() => {});
+    this.messageInput.addEventListener('focus', warmUp, { once: true });
+    this.suggestionChips.forEach((chip) => chip.addEventListener('pointerdown', warmUp, { once: true }));
   }
 
   initializeTheme() {
@@ -96,65 +137,168 @@ class ChatBot {
 
     // Hide welcome section and show messages
     this.showMessagesContainer();
-    
+
     // Add user message
     this.addMessage(message, 'user');
-    
+
     // Clear input
     this.messageInput.value = '';
     this.handleInputChange();
     this.autoResizeTextarea();
-    
+
     // Show typing indicator
     this.showTypingIndicator();
-    
+
     try {
-      const response = await this.sendMessageToServer(message);
+      const engine = await this.loadEngine();
+      const messages = [
+        { role: 'system', content: SYSTEM_PROMPT },
+        ...this.recentHistory(message),
+        { role: 'user', content: message },
+      ];
+
+      const stream = await engine.chat.completions.create({
+        messages,
+        stream: true,
+        max_tokens: 768,
+        extra_body: { enable_thinking: false },
+      });
+
       this.hideTypingIndicator();
-      
-      if (response.reply) {
-        this.addMessage(response.reply, 'bot');
-      } else {
-        throw new Error(response.error || 'Unknown error occurred');
+      this.isTyping = true;
+      this.handleInputChange();
+      const bubble = this.addMessage('', 'bot');
+      let raw = '';
+      for await (const chunk of stream) {
+        raw += (chunk.choices[0] && chunk.choices[0].delta.content) || '';
+        bubble.textContent = this.cleanReply(raw);
+        this.scrollToBottom();
       }
+      const reply = this.cleanReply(raw) || 'Sorry, I could not come up with an answer.';
+      bubble.textContent = reply;
+      this.chatHistory.push({ role: 'user', content: message }, { role: 'assistant', content: reply });
+      this.isTyping = false;
+      this.handleInputChange();
     } catch (error) {
       this.hideTypingIndicator();
-      this.addMessage('Sorry, I encountered an error. Please try again.', 'bot');
-      this.showToast('Error', error.message, 'error');
+      this.isTyping = false;
+      this.handleInputChange();
+      this.addMessage(error.userMessage || 'Sorry, I encountered an error. Please try again.', 'bot');
+      if (!error.userMessage) {
+        this.showToast('Error', error.message, 'error');
+      }
       console.error('Chat error:', error);
     }
   }
 
-  async sendMessageToServer(message) {
-    // The page is served by GitHub Pages, which can't keep a secret, so the
-    // Groq key lives in a Netlify function and the page calls it there.
-    const host = window.location.hostname;
-    const endpoint =
-      host === 'localhost' || host === '127.0.0.1'
-        ? 'http://localhost:3000/chat'
-        : host.endsWith('.netlify.app')
-          ? '/.netlify/functions/chat'
-          : 'https://zesty-medovik-fa5b5c.netlify.app/.netlify/functions/chat';
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ message }),
-    });
-
-    if (!response.ok) {
-      let detail = '';
-      try {
-        const data = await response.json();
-        detail = data.error ? ` (${data.error})` : '';
-      } catch {
-        // The body was not JSON, so show the status alone.
-      }
-      throw new Error(`HTTP error! status: ${response.status}${detail}`);
+  // The most recent complete question-and-answer pairs that fit the budget
+  // together with the new message.
+  recentHistory(newMessage) {
+    let used = newMessage.length;
+    const kept = [];
+    for (let i = this.chatHistory.length - 2; i >= 0; i -= 2) {
+      const pair = this.chatHistory.slice(i, i + 2);
+      const size = pair.reduce((total, m) => total + m.content.length, 0);
+      if (used + size > HISTORY_CHAR_BUDGET) break;
+      used += size;
+      kept.unshift(...pair);
     }
+    return kept;
+  }
 
-    return await response.json();
+  // Remove any "thinking" section the model adds before its answer.
+  cleanReply(text) {
+    return text.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim();
+  }
+
+  loadEngine() {
+    if (this.enginePromise) return this.enginePromise;
+
+    this.enginePromise = (async () => {
+      if (!navigator.gpu) {
+        const err = new Error('WebGPU is not available');
+        err.userMessage = NO_WEBGPU_MESSAGE;
+        throw err;
+      }
+
+      const webllm = await import(WEBLLM_URL);
+      const choices = isSmallDevice() ? [MODELS.small] : [MODELS.large, MODELS.small];
+
+      let lastError;
+      for (const model of choices) {
+        try {
+          const cached = await webllm.hasModelInCache(model.id).catch(() => false);
+          this.setStatus(
+            cached ? `Loading ${model.label}...` : `Downloading ${model.label} (${model.size}, one time only)...`,
+            0
+          );
+          const worker = new Worker(new URL('worker.js', window.location.href), { type: 'module' });
+          // WebLLM doesn't notice if the worker itself fails to start, so
+          // listen for that here instead of waiting forever.
+          const workerFailed = new Promise((_, reject) => {
+            worker.addEventListener('error', (event) => {
+              reject(new Error(`The model worker failed to start: ${event.message || 'unknown error'}`));
+            });
+          });
+          let engine;
+          try {
+            engine = await Promise.race([
+              webllm.CreateWebWorkerMLCEngine(worker, model.id, {
+                initProgressCallback: (report) => {
+                  const pct = Math.round((report.progress || 0) * 100);
+                  this.setStatus(
+                    cached ? `Loading ${model.label}... ${pct}%` : `Downloading ${model.label} (${model.size}, one time only)... ${pct}%`,
+                    report.progress || 0
+                  );
+                },
+              }),
+              workerFailed,
+            ]);
+          } catch (err) {
+            worker.terminate();
+            throw err;
+          }
+          this.engine = engine;
+          this.model = model;
+          this.setStatus(`Running ${model.label} in your browser`, null);
+          return engine;
+        } catch (err) {
+          // Errors from the worker can arrive as plain strings.
+          lastError = err instanceof Error ? err : new Error(String(err));
+          console.warn(`Could not load ${model.id}`, lastError);
+          // Without a usable GPU, the smaller model won't load either.
+          if (/compatible GPU|WebGPU/i.test(lastError.message)) break;
+        }
+      }
+
+      const err = lastError || new Error('Could not load the AI model');
+      err.userMessage = /compatible GPU|WebGPU/i.test(err.message)
+        ? NO_WEBGPU_MESSAGE
+        : "Sorry, this device couldn't load the AI model. It may not have enough graphics memory.";
+      throw err;
+    })();
+
+    // Let a later message try again if loading failed.
+    this.enginePromise.catch(() => {
+      this.enginePromise = null;
+      this.setStatus('Runs in your browser', null);
+    });
+    return this.enginePromise;
+  }
+
+  setStatus(text, progress) {
+    if (this.modelStatus) this.modelStatus.textContent = text;
+    if (!this.progressBar) return;
+    if (progress === null || progress === undefined) {
+      this.progressBar.classList.remove('visible');
+    } else {
+      this.progressBar.classList.add('visible');
+      this.progressFill.style.width = `${Math.round(progress * 100)}%`;
+    }
+    const typingLabel = this.messages.querySelector('.typing .typing-indicator span');
+    if (typingLabel && progress !== null && progress !== undefined) {
+      typingLabel.textContent = text;
+    }
   }
 
   showMessagesContainer() {
@@ -191,6 +335,7 @@ class ChatBot {
     
     // Store message in history
     this.messageHistory.push({ text, sender, timestamp: new Date() });
+    return bubble;
   }
 
   showTypingIndicator() {
@@ -210,7 +355,7 @@ class ChatBot {
             <div class="typing-dot"></div>
             <div class="typing-dot"></div>
           </div>
-          <span>AI is thinking...</span>
+          <span>${this.engine ? 'AI is thinking...' : 'Getting the AI ready...'}</span>
         </div>
       </div>
     `;
@@ -273,6 +418,7 @@ class ChatBot {
     if (confirm('Are you sure you want to clear the conversation?')) {
       this.messages.innerHTML = '';
       this.messageHistory = [];
+      this.chatHistory = [];
       this.messagesContainer.classList.remove('visible');
       this.welcomeSection.classList.remove('hidden');
       this.showToast('Success', 'Conversation cleared', 'success');
