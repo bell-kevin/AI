@@ -11,11 +11,12 @@ const MODELS = {
 const SYSTEM_PROMPT =
   'You are AI Assistant, a helpful AI chatbot. You are an AI, not a person. ' +
   'Answer in plain English, in a few sentences unless the user asks for detail. ' +
+  'Even then, keep it under about 200 words. ' +
   'Never make up facts, names, numbers or dates. When looked-up facts are given, ' +
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
 // Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-23p';
+const ASSET_VERSION = '2026-12-23s';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
@@ -25,6 +26,14 @@ const SAMPLING = { temperature: 0, top_p: 1, repetition_penalty: 1.05, seed: 0 }
 // Both models have a 4096-token window. Keep the conversation well under it
 // (roughly 3 characters per token), leaving room for the reply.
 const HISTORY_CHAR_BUDGET = 7500;
+// Phones read the prompt and write far more slowly, and while the model is
+// working the browser can stop responding. Keep less of the conversation and
+// cap the answer there, so a reply starts sooner and ends sooner.
+const ON_PHONE =
+  /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent || '') ||
+  (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+const HISTORY_BUDGET = ON_PHONE ? 2500 : HISTORY_CHAR_BUDGET;
+const MAX_REPLY_TOKENS = ON_PHONE ? 400 : 1024;
 const NO_WEBGPU_MESSAGE =
   'This chatbot runs the AI right in your browser, and it needs a browser with WebGPU ' +
   'and a working graphics chip to do that. Please try a recent version of Chrome, Edge ' +
@@ -681,6 +690,34 @@ function browserHint() {
   return '';
 }
 
+// Questions offered while the model downloads; each has an instant answer.
+const WAIT_TIPS = [
+  "What's the weather this weekend?",
+  'When is sunset today?',
+  'Convert 100 dollars to euros',
+  'When is Thanksgiving?',
+];
+
+// "about 3 min left" from the download speed over the last 20 seconds.
+function timeLeft(samples, done, total) {
+  const now = Date.now();
+  samples.push({ at: now, done });
+  while (samples.length > 2 && now - samples[0].at > 20000) samples.shift();
+  const first = samples[0];
+  const seconds = (now - first.at) / 1000;
+  if (seconds < 5 || done <= first.done) return '';
+  const left = (total - done) / ((done - first.done) / seconds);
+  if (left < 60) return 'less than a minute left';
+  const minutes = Math.round(left / 60);
+  return minutes > 60 ? 'over an hour left' : `about ${minutes} min left`;
+}
+
+// The conversation is kept in this browser for a week, up to its last 60
+// messages.
+const CONVERSATION_KEY = 'ai-assistant-conversation';
+const CONVERSATION_DAYS = 7;
+const CONVERSATION_MAX_ENTRIES = 60;
+
 class ChatBot {
   constructor() {
     // Ready ahead of time, so a download can run with the screen off.
@@ -695,7 +732,66 @@ class ChatBot {
     this.initializeTheme();
     this.messageHistory = [];
     this.isTyping = false;
+    this.restoreConversation();
     this.loadIfSaved();
+  }
+
+  // ---------- Keeping the conversation ----------
+  //
+  // The conversation is saved in this browser, so it comes back when the page
+  // reloads, for example after a phone's browser closed the tab to free
+  // memory. The trash can button deletes it. Old conversations expire.
+
+  saveConversation() {
+    try {
+      const entries = this.transcript.slice(-CONVERSATION_MAX_ENTRIES);
+      localStorage.setItem(
+        CONVERSATION_KEY,
+        JSON.stringify({ savedAt: Date.now(), entries, chat: this.chatHistory.slice(-CONVERSATION_MAX_ENTRIES) })
+      );
+    } catch {
+      // Private browsing or a full storage can refuse; the chat still works.
+    }
+  }
+
+  // Remember a shown message: { sender, text, markdown, sources, calculation }.
+  remember(entry) {
+    this.transcript.push({ ...entry, at: Date.now() });
+    this.saveConversation();
+  }
+
+  restoreConversation() {
+    this.transcript = [];
+    let saved = null;
+    try {
+      saved = JSON.parse(localStorage.getItem(CONVERSATION_KEY) || 'null');
+    } catch {
+      saved = null;
+    }
+    if (!saved || !Array.isArray(saved.entries) || Date.now() - saved.savedAt > CONVERSATION_DAYS * 86400000) {
+      this.forgetConversation();
+      return;
+    }
+    if (!saved.entries.length) return;
+    this.showMessagesContainer();
+    for (const entry of saved.entries) {
+      const bubble = this.addMessage(entry.markdown ? '' : String(entry.text || ''), entry.sender === 'user' ? 'user' : 'bot');
+      if (entry.markdown) bubble.innerHTML = renderMarkdown(String(entry.text || ''));
+      const time = bubble.parentElement.querySelector('.message-time');
+      if (time && entry.at) time.textContent = this.formatTime(new Date(entry.at));
+      if (entry.sender !== 'user') this.addSources(bubble, entry.sources, entry.calculation);
+    }
+    this.transcript = saved.entries;
+    this.chatHistory = Array.isArray(saved.chat) ? saved.chat : [];
+  }
+
+  forgetConversation() {
+    this.transcript = [];
+    try {
+      localStorage.removeItem(CONVERSATION_KEY);
+    } catch {
+      // Nothing saved to remove.
+    }
   }
 
   // When the model is already saved on this device, start loading it as soon
@@ -841,9 +937,32 @@ class ChatBot {
     const message = this.messageInput.value.trim();
     if (!message || (this.isTyping && !this.waitingForModel)) return;
 
-    // A question asked while the last one still waits for the model to load
-    // goes ahead; the waiting one is let go (the model keeps loading).
-    if (this.waitingForModel) this.stopWaiting();
+    // A question asked while the last one still waits for the model: one with
+    // an instant answer is answered alongside it, and the waiting question
+    // keeps waiting. Any other question goes ahead and the waiting one is let
+    // go (the model keeps loading).
+    if (this.waitingForModel) {
+      this.messageInput.value = '';
+      this.handleInputChange();
+      this.autoResizeTextarea();
+      const early = await this.lookUp(message).catch(() => null);
+      if (early && early.quickAnswer && this.waitingForModel) {
+        this.addMessage(message, 'user');
+        this.remember({ sender: 'user', text: message });
+        this.showQuickAnswer(message, early);
+        this.keepTypingIndicatorLast();
+        return;
+      }
+      // The waiting question started its answer meanwhile; keep this one in
+      // the box until that answer is done.
+      if (!this.waitingForModel && this.isTyping) {
+        this.messageInput.value = message;
+        this.handleInputChange();
+        return;
+      }
+      if (this.waitingForModel) this.stopWaiting();
+      this.messageInput.value = message;
+    }
     this.sendId = (this.sendId || 0) + 1;
     const sendId = this.sendId;
     const stillCurrent = () => sendId === this.sendId;
@@ -853,6 +972,7 @@ class ChatBot {
 
     // Add user message
     this.addMessage(message, 'user');
+    this.remember({ sender: 'user', text: message });
 
     // Clear input
     this.messageInput.value = '';
@@ -879,13 +999,7 @@ class ChatBot {
         if (!stillCurrent()) return;
         if (early.quickAnswer) {
           this.hideTypingIndicator();
-          const bubble = this.addMessage('', 'bot');
-          bubble.innerHTML = renderMarkdown(early.quickAnswer);
-          this.addSources(bubble, early.sources, early.calculation);
-          this.chatHistory.push(
-            { role: 'user', content: message },
-            { role: 'assistant', content: early.quickAnswer }
-          );
+          this.showQuickAnswer(message, early);
           this.isTyping = false;
           this.handleInputChange();
           return;
@@ -904,7 +1018,7 @@ class ChatBot {
       const stream = await engine.chat.completions.create({
         messages,
         stream: true,
-        max_tokens: 1024,
+        max_tokens: MAX_REPLY_TOKENS,
         ...SAMPLING,
         extra_body: { enable_thinking: false },
       });
@@ -913,6 +1027,9 @@ class ChatBot {
       // arrive, since reading the question can take a few seconds on a phone.
       let bubble = null;
       let raw = '';
+      // Redraw the answer at most a few times a second instead of on every
+      // word, which keeps a phone's browser responsive during long answers.
+      let lastDraw = 0;
       for await (const chunk of stream) {
         raw += (chunk.choices[0] && chunk.choices[0].delta.content) || '';
         const visible = this.cleanReply(raw);
@@ -923,6 +1040,9 @@ class ChatBot {
           this.handleInputChange();
           bubble = this.addMessage('', 'bot');
         }
+        const now = performance.now();
+        if (now - lastDraw < 150) continue;
+        lastDraw = now;
         bubble.innerHTML = renderMarkdown(visible);
         this.scrollToBottom();
       }
@@ -934,6 +1054,7 @@ class ChatBot {
       bubble.innerHTML = renderMarkdown(reply);
       this.addSources(bubble, sources, calculation);
       this.chatHistory.push({ role: 'user', content: message }, { role: 'assistant', content: reply });
+      this.remember({ sender: 'bot', text: reply, markdown: true, sources, calculation });
       this.isTyping = false;
       this.handleInputChange();
     } catch (error) {
@@ -942,7 +1063,9 @@ class ChatBot {
       this.hideTypingIndicator();
       this.isTyping = false;
       this.handleInputChange();
-      this.addMessage(error.userMessage || 'Sorry, I encountered an error. Please try again.', 'bot');
+      const text = error.userMessage || 'Sorry, I encountered an error. Please try again.';
+      this.addMessage(text, 'bot');
+      this.remember({ sender: 'bot', text });
       if (!error.userMessage) {
         this.showToast('Error', error.message, 'error');
       }
@@ -1009,11 +1132,12 @@ class ChatBot {
   // together with the new message.
   recentHistory(newMessage) {
     let used = newMessage.length;
+    const budget = HISTORY_BUDGET;
     const kept = [];
     for (let i = this.chatHistory.length - 2; i >= 0; i -= 2) {
       const pair = this.chatHistory.slice(i, i + 2);
       const size = pair.reduce((total, m) => total + m.content.length, 0);
-      if (used + size > HISTORY_CHAR_BUDGET) break;
+      if (used + size > budget) break;
       used += size;
       kept.unshift(...pair);
     }
@@ -1146,18 +1270,22 @@ class ChatBot {
     let haveWeights = cached;
     if (!cached && cacheBackend === 'cache') {
       try {
+        const speedSamples = [];
+        if (this.waitingForModel) this.showWaitTips();
         await prefetchModel(webllm, model, (done, total, retrying, background) => {
           if (attempt !== this.loadAttempt) return;
           const report = {
             text: `${Math.round(done / 1048576)}MB fetched. ${Math.min(100, Math.floor((done * 100) / total))}% completed`,
           };
           const update = describeProgress(report, model, false);
+          const left = timeLeft(speedSamples, done, total);
+          const withLeft = left ? `${update.text}, ${left}` : update.text;
           // Say so when the connection dropped, so a pause doesn't look stuck.
           const text = retrying
             ? `Connection dropped at ${Math.round(done / 1048576)} MB, picking up where it left off...`
             : background
-              ? `${update.text}. It keeps going with the screen off.`
-              : update.text;
+              ? `${withLeft}. It keeps going with the screen off.`
+              : withLeft;
           this.setStatus(text, update.progress);
         });
       } catch (err) {
@@ -1370,6 +1498,58 @@ class ChatBot {
   }
 
   // Let go of the question that's waiting for the model, for a newer one.
+  showQuickAnswer(message, lookup) {
+    const bubble = this.addMessage('', 'bot');
+    bubble.innerHTML = renderMarkdown(lookup.quickAnswer);
+    this.addSources(bubble, lookup.sources, lookup.calculation);
+    this.chatHistory.push(
+      { role: 'user', content: message },
+      { role: 'assistant', content: lookup.quickAnswer }
+    );
+    this.remember({
+      sender: 'bot',
+      text: lookup.quickAnswer,
+      markdown: true,
+      sources: lookup.sources,
+      calculation: lookup.calculation,
+    });
+  }
+
+  // Keep "Getting the AI ready..." under the newest message.
+  keepTypingIndicatorLast() {
+    const typing = this.messages.querySelector('.typing');
+    if (typing) this.messages.appendChild(typing);
+    this.scrollToBottom();
+  }
+
+  // While the model downloads for the first time, offer questions that are
+  // answered right away. Shown once per visit.
+  showWaitTips() {
+    if (this.shownWaitTips) return;
+    this.shownWaitTips = true;
+    const bubble = this.addMessage(
+      "The AI model is downloading for the first time, so that answer will take a few minutes. These are answered right away while you wait:",
+      'bot'
+    );
+    const list = document.createElement('div');
+    list.className = 'wait-tips';
+    for (const question of WAIT_TIPS) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'wait-tip';
+      button.textContent = question;
+      button.addEventListener('click', (event) => {
+        event.stopPropagation();
+        this.messageInput.value = question;
+        this.handleInputChange();
+        this.handleSendMessage();
+      });
+      list.appendChild(button);
+    }
+    bubble.appendChild(list);
+    this.keepTypingIndicatorLast();
+  }
+
   stopWaiting() {
     this.sendId = (this.sendId || 0) + 1;
     this.hideTypingIndicator();
@@ -1464,6 +1644,7 @@ class ChatBot {
       this.messages.innerHTML = '';
       this.messageHistory = [];
       this.chatHistory = [];
+      this.forgetConversation();
       this.messagesContainer.classList.remove('visible');
       this.welcomeSection.classList.remove('hidden');
       this.showToast('Success', 'Conversation cleared', 'success');
