@@ -12,8 +12,9 @@ const SYSTEM_PROMPT =
   'You are AI Assistant, a helpful AI chatbot. You are an AI, not a person. ' +
   'Answer the question accurately and clearly in plain English. ' +
   'Keep replies short unless the user asks for detail. If you are not sure, say so.';
-// Sampling settings Qwen recommends for answers without the thinking step.
-const SAMPLING = { temperature: 0.7, top_p: 0.8 };
+// The model files default to temperature 1.0 and top_p 1.0, which makes a
+// small model ramble. Lower values keep its answers on track.
+const SAMPLING = { temperature: 0.4, top_p: 0.8, repetition_penalty: 1.05 };
 // Both models have a 4096-token window. Keep the conversation well under it
 // (roughly 3 characters per token), leaving room for the reply.
 const HISTORY_CHAR_BUDGET = 7500;
@@ -61,10 +62,16 @@ function escapeHtml(text) {
 }
 
 function renderInline(text) {
+  // Odd pieces are inside backticks: show them as code, untouched.
   return text
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>');
+    .split('`')
+    .map((piece, index) => {
+      if (index % 2 === 1) return `<code>${piece}</code>`;
+      return piece
+        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+        .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>');
+    })
+    .join('');
 }
 
 function renderMarkdown(markdown) {
@@ -88,7 +95,7 @@ function renderMarkdown(markdown) {
     };
     part.split('\n').forEach((line) => {
       const bullet = line.match(/^\s*[-*•]\s+(.*)$/);
-      const numbered = line.match(/^\s*\d+[.)]\s+(.*)$/);
+      const numbered = line.match(/^\s*(\d+)[.)]\s+(.*)$/);
       const heading = line.match(/^\s*#{1,6}\s+(.*)$/);
       if (bullet || numbered) {
         flushParagraph();
@@ -98,7 +105,11 @@ function renderMarkdown(markdown) {
           html += `<${type}>`;
           list = type;
         }
-        html += `<li>${renderInline((bullet || numbered)[1])}</li>`;
+        // Keep the model's own numbers, so steps split by blank lines
+        // don't all show as 1.
+        html += bullet
+          ? `<li>${renderInline(bullet[1])}</li>`
+          : `<li value="${numbered[1]}">${renderInline(numbered[2])}</li>`;
       } else if (heading) {
         flushParagraph();
         closeList();
