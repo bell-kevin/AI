@@ -16,7 +16,7 @@ const SYSTEM_PROMPT =
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
 // Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-23z';
+const ASSET_VERSION = '2026-12-23za';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
@@ -1172,6 +1172,7 @@ class ChatBot {
           this.isTyping = true;
           this.handleInputChange();
           bubble = this.addMessage('', 'bot');
+          this.keepAnswerStartInView(bubble);
         }
         const now = performance.now();
         if (now - lastDraw < 150) continue;
@@ -1712,6 +1713,8 @@ class ChatBot {
     messageElement.appendChild(content);
     
     this.messages.appendChild(messageElement);
+    // A new message lets go of the last answer's place.
+    this.answerOnTop = null;
     this.scrollToBottom();
     
     // Store message in history
@@ -1724,6 +1727,7 @@ class ChatBot {
     const bubble = this.addMessage('', 'bot');
     bubble.innerHTML = renderMarkdown(lookup.quickAnswer);
     this.addSources(bubble, lookup.sources, lookup.calculation);
+    this.keepAnswerStartInView(bubble);
     this.chatHistory.push(
       { role: 'user', content: message },
       { role: 'assistant', content: lookup.quickAnswer }
@@ -1866,10 +1870,28 @@ class ChatBot {
     }
   }
 
+  // Scroll to the newest message, but never past the start of the latest
+  // answer: a long answer then starts at the top of the chat, so it can be
+  // read from its first line without scrolling back up. A short one still
+  // sits at the bottom, under its question.
   scrollToBottom() {
     setTimeout(() => {
-      this.messagesContainer.scrollTop = this.messagesContainer.scrollHeight;
+      const container = this.messagesContainer;
+      let target = container.scrollHeight;
+      const answer = this.answerOnTop;
+      if (answer && answer.isConnected) {
+        const answerTop =
+          answer.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
+        target = Math.min(target, Math.max(0, answerTop - 8));
+      }
+      container.scrollTop = target;
     }, 100);
+  }
+
+  // Keep this answer's start in view as more is added under it.
+  keepAnswerStartInView(bubble) {
+    this.answerOnTop = bubble.closest('.message');
+    this.scrollToBottom();
   }
 
   formatTime(date) {
