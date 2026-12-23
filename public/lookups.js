@@ -274,7 +274,8 @@ const US_STATES = {
   VA: 'Virginia', WA: 'Washington', WV: 'West Virginia', WI: 'Wisconsin', WY: 'Wyoming',
   DC: 'District of Columbia',
 };
-const STATE_NAMES = Object.values(US_STATES);
+// Longest first, so "West Virginia" is found before "Virginia".
+const STATE_NAMES = Object.values(US_STATES).sort((a, b) => b.length - a.length);
 
 // "salt lake City UT" -> { name: "salt lake City", region: "Utah" }
 // "Clearfield, Utah" -> { name: "Clearfield", region: "Utah" }
@@ -282,7 +283,7 @@ const STATE_NAMES = Object.values(US_STATES);
 export function splitPlace(place) {
   const parts = place.split(',').map((part) => part.trim()).filter(Boolean);
   let name = parts[0] || '';
-  let region = parts.slice(1).join(' ');
+  let region = parts.slice(1).join(', ');
   if (!region) {
     // No comma: look for a state name or a two-letter state code at the end.
     const words = name.split(/\s+/);
@@ -298,10 +299,13 @@ export function splitPlace(place) {
       name = words.slice(0, -1).join(' ');
     }
   }
-  if (/^[A-Za-z]{2}$/.test(region) && US_STATES[region.toUpperCase()]) {
-    region = US_STATES[region.toUpperCase()];
-  }
-  return { name: name.trim(), region: region.trim() };
+  // Each comma part is its own region ("Ontario, Canada"), with state codes spelled out.
+  const regions = region
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => (/^[A-Za-z]{2}$/.test(part) && US_STATES[part.toUpperCase()]) || part);
+  return { name: name.trim(), region: regions.join(', '), regions };
 }
 
 async function geocodeName(name) {
@@ -313,7 +317,7 @@ async function geocodeName(name) {
 }
 
 async function geocode(place) {
-  const { name, region } = splitPlace(place);
+  const { name, regions } = splitPlace(place);
   // Try the name as given, then with fewer words from the end, since the
   // geocoder only matches place names ("salt lake City UT" finds nothing).
   const words = name.split(/\s+/);
@@ -321,13 +325,14 @@ async function geocode(place) {
   for (let n = words.length; n >= 1 && !results.length; n--) {
     results = await geocodeName(words.slice(0, n).join(' '));
   }
-  const regionLower = region.toLowerCase();
+  // A result must match every region given ("Ontario" and "Canada").
+  const wanted = regions.map((part) => part.toLowerCase());
+  const fieldsOf = (r) =>
+    [r.admin1, r.admin2, r.country, r.country_code].filter(Boolean).map((f) => f.toLowerCase());
   const match =
-    (regionLower &&
+    (wanted.length &&
       results.find((r) =>
-        [r.admin1, r.country, r.country_code, r.admin2]
-          .filter(Boolean)
-          .some((field) => field.toLowerCase() === regionLower || field.toLowerCase().startsWith(regionLower))
+        wanted.every((part) => fieldsOf(r).some((field) => field === part || field.startsWith(part)))
       )) ||
     results[0];
   if (!match) return null;
