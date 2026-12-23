@@ -14,7 +14,9 @@ const SYSTEM_PROMPT =
   'Never make up facts, names, numbers or dates. When looked-up facts are given, ' +
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
 // Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
-const LOOKUPS_URL = new URL('lookups.js', window.location.href).href;
+// Same version as in index.html, so a phone with older cached files gets the new ones.
+const ASSET_VERSION = '2026-12-23b';
+const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
 // default to temperature 1.0, which made the small model ramble. A light
@@ -878,7 +880,7 @@ class ChatBot {
       haveWeights = true;
     }
 
-    const worker = new Worker(new URL('worker.js', window.location.href), { type: 'module' });
+    const worker = new Worker(new URL(`worker.js?v=${ASSET_VERSION}`, window.location.href), { type: 'module' });
     // WebLLM doesn't notice if the worker itself fails to start, so listen
     // for that here instead of waiting forever.
     const workerFailed = new Promise((_, reject) => {
