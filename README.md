@@ -21,7 +21,7 @@ Welcome to this simple AI chatbot project! This repository contains a small web 
 10. [License](#license)
 
 ## Overview
-This project is a minimal web-based chatbot built with **Node.js** and **Express**. It serves a small web page (located in `public/index.html`) where you can type messages. The server forwards those messages to OpenAI and returns the responses.
+This project is a minimal web-based chatbot built with **Node.js** and **Express**. It serves a small web page (located in `public/index.html`) where you can type messages. The server forwards those messages to OpenAI and returns the responses. It uses OpenAI's `gpt-6-luna` model by default; set an `OPENAI_MODEL` environment variable to use a different one.
 
 Even if you've never built a web application before, you can use this guide to run the project on your own computer.
 
