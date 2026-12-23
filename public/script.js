@@ -10,6 +10,10 @@ const SYSTEM_PROMPT =
   'You are a friendly, helpful assistant on Kevin Bell\'s website. ' +
   'Answer clearly and keep replies short unless the user asks for detail.';
 const HISTORY_TURNS = 6;
+const NO_WEBGPU_MESSAGE =
+  'This chatbot runs the AI right in your browser, and it needs a browser with WebGPU ' +
+  'and a working graphics chip to do that. Please try a recent version of Chrome, Edge ' +
+  'or Safari (version 26 or newer).';
 
 function isSmallDevice() {
   const ua = navigator.userAgent || '';
@@ -196,9 +200,7 @@ class ChatBot {
     this.enginePromise = (async () => {
       if (!navigator.gpu) {
         const err = new Error('WebGPU is not available');
-        err.userMessage =
-          'This chatbot runs the AI right in your browser, and it needs WebGPU to do that. ' +
-          'Please try a recent version of Chrome, Edge or Safari (version 26 or newer).';
+        err.userMessage = NO_WEBGPU_MESSAGE;
         throw err;
       }
 
@@ -228,14 +230,18 @@ class ChatBot {
           this.setStatus(`Running ${model.label} in your browser`, null);
           return engine;
         } catch (err) {
-          console.warn(`Could not load ${model.id}`, err);
-          lastError = err;
+          // Errors from the worker can arrive as plain strings.
+          lastError = err instanceof Error ? err : new Error(String(err));
+          console.warn(`Could not load ${model.id}`, lastError);
+          // Without a usable GPU, the smaller model won't load either.
+          if (/compatible GPU|WebGPU/i.test(lastError.message)) break;
         }
       }
 
       const err = lastError || new Error('Could not load the AI model');
-      err.userMessage =
-        "Sorry, this device couldn't load the AI model. It may not have enough graphics memory.";
+      err.userMessage = /compatible GPU|WebGPU/i.test(err.message)
+        ? NO_WEBGPU_MESSAGE
+        : "Sorry, this device couldn't load the AI model. It may not have enough graphics memory.";
       throw err;
     })();
 
