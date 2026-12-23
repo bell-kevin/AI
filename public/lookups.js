@@ -5,8 +5,10 @@
 //
 // - Today's date and time: from the visitor's device, when the question needs it.
 // - Math: worked out here, with no eval, when the question has a calculation.
-// - Weather: Open-Meteo (open-meteo.com), for weather questions.
-// - Word meanings: Free Dictionary API (dictionaryapi.dev), for "what does X mean".
+// - Weather: Open-Meteo (open-meteo.com), for weather questions. With no place
+//   named, the device's location, named with OpenStreetMap's Nominatim.
+// - Word meanings: Free Dictionary API (dictionaryapi.dev), then Wiktionary, for
+//   "what does X mean".
 // - Everything else factual: a short Wikipedia summary of the best match.
 
 const LOOKUP_TIMEOUT_MS = 5000;
@@ -248,6 +250,9 @@ export function placeFromQuestion(question) {
 }
 
 function placeFrom(text) {
+  // The place ends with its sentence: "in Clearfield, Utah. Which location..."
+  // is just "Clearfield, Utah". "St.", "Mt." and "Ft." don't end a sentence.
+  text = text.split(/(?<!\b(?:St|Mt|Ft|Pt))\.(?:\s|$)/i)[0];
   // A phrase that starts with a time word ("for tomorrow in Ogden") isn't the place.
   if (/^(today|tonight|tomorrow|now|this|next|the (morning|afternoon|evening|weekend|week))\b/i.test(text)) {
     return null;
@@ -313,11 +318,29 @@ export function splitPlace(place) {
   return { name: name.trim(), region: regions.join(', '), regions };
 }
 
+const REGION_ALIASES = {
+  usa: 'us',
+  'united states of america': 'united states',
+  uk: 'gb',
+  'great britain': 'gb',
+  england: 'england',
+};
+
+// "Clearfield, Utah" for places in the US, "London, England, United Kingdom" elsewhere.
+function placeLabel(name, region, countryCode, country) {
+  const parts = [name, region];
+  if (String(countryCode).toLowerCase() !== 'us') parts.push(country);
+  return parts.filter(Boolean).join(', ');
+}
+
 async function geocodeName(name) {
   const url =
     'https://geocoding-api.open-meteo.com/v1/search?count=10&language=en&format=json&name=' +
     encodeURIComponent(name);
-  const data = await fetchJson(url);
+  // One more try if the connection drops, since a missed place means no weather.
+  const data = await fetchJson(url).catch((err) =>
+    /HTTP \d/.test(String(err)) ? Promise.reject(err) : fetchJson(url)
+  );
   return data.results || [];
 }
 
@@ -331,7 +354,7 @@ async function geocode(place) {
     results = await geocodeName(words.slice(0, n).join(' '));
   }
   // A result must match every region given ("Ontario" and "Canada").
-  const wanted = regions.map((part) => part.toLowerCase());
+  const wanted = regions.map((part) => REGION_ALIASES[part.toLowerCase()] || part.toLowerCase());
   const fieldsOf = (r) =>
     [r.admin1, r.admin2, r.country, r.country_code].filter(Boolean).map((f) => f.toLowerCase());
   const match =
@@ -339,26 +362,49 @@ async function geocode(place) {
       results.find((r) =>
         wanted.every((part) => fieldsOf(r).some((field) => field === part || field.startsWith(part)))
       )) ||
-    results[0];
+    // With a state or country given and no place there, a namesake elsewhere
+    // (Clearfield, Pennsylvania for Clearfield, Utah) would be the wrong weather.
+    (wanted.length ? null : results[0]);
   if (!match) return null;
-  const label = [match.name, match.admin1, match.country].filter(Boolean).join(', ');
-  return { latitude: match.latitude, longitude: match.longitude, label };
+  return { latitude: match.latitude, longitude: match.longitude, label: placeLabel(match.name, match.admin1, match.country_code, match.country) };
 }
 
-function deviceLocation() {
-  return new Promise((resolve) => {
+// The visitor's own location, rounded to about a kilometer (all a forecast
+// needs), with the name of the town it's in. Kept for the rest of the visit, so
+// follow-up questions use the same place without asking again.
+let savedDeviceLocation = null;
+
+async function deviceLocation() {
+  if (savedDeviceLocation) return savedDeviceLocation;
+  const position = await new Promise((resolve) => {
     if (!navigator.geolocation) return resolve(null);
-    navigator.geolocation.getCurrentPosition(
-      (pos) =>
-        resolve({
-          latitude: pos.coords.latitude,
-          longitude: pos.coords.longitude,
-          label: 'your location',
-        }),
-      () => resolve(null),
-      { timeout: LOCATION_TIMEOUT_MS, maximumAge: 30 * 60 * 1000 }
-    );
+    navigator.geolocation.getCurrentPosition(resolve, () => resolve(null), {
+      timeout: LOCATION_TIMEOUT_MS,
+      maximumAge: 30 * 60 * 1000,
+    });
   });
+  if (!position) return null;
+  const latitude = Math.round(position.coords.latitude * 100) / 100;
+  const longitude = Math.round(position.coords.longitude * 100) / 100;
+  const name = await townAt(latitude, longitude).catch(() => null);
+  savedDeviceLocation = {
+    latitude,
+    longitude,
+    label: name || 'your location',
+    isDevice: true,
+  };
+  return savedDeviceLocation;
+}
+
+// The town at a point, from OpenStreetMap's Nominatim, like "Clearfield, Utah".
+async function townAt(latitude, longitude) {
+  const data = await fetchJson(
+    'https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=10&accept-language=en' +
+      `&lat=${latitude}&lon=${longitude}`
+  );
+  const a = data.address || {};
+  const town = a.city || a.town || a.village || a.hamlet || a.municipality || a.county;
+  return town ? placeLabel(town, a.state, a.country_code, a.country) : null;
 }
 
 function usesFahrenheit() {
@@ -392,6 +438,8 @@ async function weatherFact(question) {
   const c = data.current;
   const d = data.daily;
   const round = (n) => Math.round(n);
+  // A day's weather code is the worst weather expected at any point that day,
+  // so it can say fog while the sky is clear right now.
   const days = d.time.map((day, i) => {
     const name = i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : new Date(`${day}T12:00`).toLocaleDateString('en-US', { weekday: 'long' });
     return (
@@ -400,14 +448,22 @@ async function weatherFact(question) {
       `${d.precipitation_probability_max[i] ?? 0}% chance of rain or snow`
     );
   });
+  const where = location.isDevice
+    ? `${location.label} (the user's current location, from their device)`
+    : location.label;
   return {
     fact:
-      `Weather for ${location.label} from Open-Meteo: right now ${WEATHER_CODES[c.weather_code] || 'mixed weather'}, ` +
+      `Weather for ${where} from Open-Meteo. ` +
+      `Right now: ${WEATHER_CODES[c.weather_code] || 'mixed weather'}, ` +
       `${round(c.temperature_2m)}${unit} (feels like ${round(c.apparent_temperature)}${unit}), ` +
       `humidity ${c.relative_humidity_2m}%, wind ${round(c.wind_speed_10m)} ${wind}. ` +
-      days.join('. ') +
-      '.',
-    source: { kind: 'Weather', label: 'Open-Meteo', url: 'https://open-meteo.com/' },
+      `Forecast, where each day's conditions are the worst expected at any time that day: ${days.join('. ')}. ` +
+      'Say which place this weather is for, and keep "right now" apart from the day\'s forecast.',
+    source: {
+      kind: location.label === 'your location' ? 'Weather for your location' : `Weather for ${location.label}`,
+      label: 'Open-Meteo',
+      url: 'https://open-meteo.com/',
+    },
   };
 }
 
