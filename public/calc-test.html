@@ -1,0 +1,15 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+<link rel="stylesheet" href="styles.css?v=test"></head><body>
+<div class="chat-messages" style="padding:1rem"><div class="message bot"><div class="message-content"><div class="message-bubble" id="b">15% of 90 is 13.5.</div></div></div></div>
+<script>
+const s = document.createElement('script'); s.src = 'script.js?v=test';
+s.onload = () => { const p = Object.getOwnPropertyNames(window).find(()=>0); };
+</script>
+<script type="module">
+// Same code as addSources in script.js, to see the lines with the real styles.
+const bubble = document.getElementById('b');
+const calc = document.createElement('div'); calc.className = 'message-sources message-calculated';
+const icon = document.createElement('i'); icon.className = 'fas fa-calculator'; icon.setAttribute('aria-hidden','true');
+calc.append(icon, ' Calculated: 15% × 90 = 13.5'); bubble.insertAdjacentElement('afterend', calc);
+</script></body></html>

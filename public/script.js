@@ -15,7 +15,7 @@ const SYSTEM_PROMPT =
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
 // Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-23b';
+const ASSET_VERSION = '2026-12-23c';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
@@ -640,7 +640,7 @@ class ChatBot {
       // Look facts up while the model loads, so the two waits overlap.
       const lookup = this.lookUp(message);
       const engine = await this.loadEngine();
-      const { facts, sources } = await lookup;
+      const { facts, sources, calculation } = await lookup;
       const messages = [
         { role: 'system', content: SYSTEM_PROMPT },
         ...this.recentHistory(message),
@@ -678,7 +678,7 @@ class ChatBot {
       }
       const reply = this.cleanReply(raw) || 'Sorry, I could not come up with an answer. Please try asking another way.';
       bubble.innerHTML = renderMarkdown(reply);
-      this.addSources(bubble, sources);
+      this.addSources(bubble, sources, calculation);
       this.chatHistory.push({ role: 'user', content: message }, { role: 'assistant', content: reply });
       this.isTyping = false;
       this.handleInputChange();
@@ -702,7 +702,7 @@ class ChatBot {
       return await lookups.lookUp(message);
     } catch (err) {
       console.warn('Lookups unavailable', err);
-      return { facts: [], sources: [] };
+      return { facts: [], sources: [], calculation: null };
     }
   }
 
@@ -718,9 +718,21 @@ class ChatBot {
     );
   }
 
-  // A small "Sources" line under an answer, built from text nodes so a
-  // source's title can't add HTML to the page.
-  addSources(bubble, sources) {
+  // Small lines under an answer: "Calculated" when the page did the math, and
+  // "Sources" for what was looked up. Built from text nodes so a source's title
+  // can't add HTML to the page.
+  addSources(bubble, sources, calculation) {
+    let after = bubble;
+    if (calculation) {
+      const calc = document.createElement('div');
+      calc.className = 'message-sources message-calculated';
+      const icon = document.createElement('i');
+      icon.className = 'fas fa-calculator';
+      icon.setAttribute('aria-hidden', 'true');
+      calc.append(icon, ` Calculated: ${calculation}`);
+      after.insertAdjacentElement('afterend', calc);
+      after = calc;
+    }
     if (!sources || !sources.length) return;
     const line = document.createElement('div');
     line.className = 'message-sources';
@@ -734,7 +746,7 @@ class ChatBot {
       link.textContent = source.label;
       line.append(link);
     });
-    bubble.insertAdjacentElement('afterend', line);
+    after.insertAdjacentElement('afterend', line);
   }
 
   // The most recent complete question-and-answer pairs that fit the budget
