@@ -44,6 +44,7 @@
 }
 
 [data-theme="dark"] {
+  --primary-light: rgb(37 99 235 / 0.2);
   --bg-primary: #0f172a;
   --bg-secondary: #1e293b;
   --bg-tertiary: #334155;
@@ -118,25 +119,24 @@ body {
 }
 
 .logo-icon {
-  width: 2.5rem;
-  height: 2.5rem;
+  width: 2.25rem;
+  height: 2.25rem;
   background: linear-gradient(135deg, var(--primary-color), var(--accent-color));
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
   display: flex;
   align-items: center;
   justify-content: center;
   color: white;
-  font-size: 1.25rem;
-  box-shadow: var(--shadow-md);
+  font-size: 1.05rem;
+  flex-shrink: 0;
 }
 
 .logo-text {
-  font-size: 1.5rem;
-  font-weight: 700;
-  background: linear-gradient(135deg, var(--primary-color), var(--accent-color));
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
+  font-size: 1.125rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+  white-space: nowrap;
 }
 
 .header-actions {
@@ -148,7 +148,7 @@ body {
   width: 2.5rem;
   height: 2.5rem;
   border: none;
-  background: var(--bg-secondary);
+  background: transparent;
   color: var(--text-secondary);
   border-radius: var(--radius-md);
   display: flex;
@@ -162,7 +162,13 @@ body {
 .btn-icon:hover {
   background: var(--bg-tertiary);
   color: var(--text-primary);
-  transform: translateY(-1px);
+}
+
+.btn-icon:focus-visible,
+.btn-send:focus-visible,
+.suggestion:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 2px;
 }
 
 /* Main Content */
@@ -189,9 +195,8 @@ body {
 .welcome-section {
   flex: 1;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 2rem;
+  flex-direction: column;
+  padding: 2rem 1.25rem;
   opacity: 1;
   transition: var(--transition-slow);
   min-height: 0;
@@ -205,68 +210,112 @@ body {
   visibility: hidden;
 }
 
+/* margin: auto centers the content, but lets it scroll from the top
+   instead of being cut off when large text makes it taller than the screen. */
 .welcome-content {
+  margin: auto;
+  width: 100%;
+  max-width: 34rem;
   text-align: center;
-  max-width: 600px;
 }
 
 .welcome-icon {
-  width: 4rem;
-  height: 4rem;
-  background: linear-gradient(135deg, var(--primary-light), var(--accent-color));
-  border-radius: 50%;
+  width: 3rem;
+  height: 3rem;
+  margin: 0 auto 1.25rem;
+  border-radius: var(--radius-lg);
+  background: linear-gradient(135deg, var(--primary-color), var(--accent-color));
+  color: white;
   display: flex;
   align-items: center;
   justify-content: center;
-  margin: 0 auto 1.5rem;
-  font-size: 1.5rem;
-  color: var(--primary-color);
-  box-shadow: var(--shadow-lg);
+  font-size: 1.375rem;
+  box-shadow: 0 8px 20px -8px rgb(37 99 235 / 0.55);
 }
 
 .welcome-title {
-  font-size: 2rem;
+  font-size: 1.75rem;
   font-weight: 700;
-  margin-bottom: 0.5rem;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
   color: var(--text-primary);
+  margin-bottom: 0.5rem;
+  text-wrap: balance;
 }
 
 .welcome-subtitle {
-  font-size: 1.125rem;
+  font-size: 1rem;
+  line-height: 1.5;
   color: var(--text-secondary);
   margin-bottom: 2rem;
-  line-height: 1.5;
+  text-wrap: balance;
 }
 
-.suggestion-chips {
-  display: flex;
-  flex-wrap: wrap;
+.suggestions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.75rem;
-  justify-content: center;
+  text-align: left;
 }
 
-.chip {
+.suggestion {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.75rem 1rem;
-  background: var(--bg-secondary);
+  gap: 0.75rem;
+  width: 100%;
+  min-height: 4rem;
+  padding: 0.75rem 0.875rem;
+  background: var(--bg-primary);
   border: 1px solid var(--border-color);
-  border-radius: var(--radius-xl);
-  color: var(--text-secondary);
-  font-size: 0.875rem;
-  font-weight: 500;
+  border-radius: var(--radius-lg);
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
   cursor: pointer;
   transition: var(--transition);
-  white-space: nowrap;
 }
 
-.chip:hover {
-  background: var(--primary-color);
-  color: white;
+.suggestion:hover {
   border-color: var(--primary-color);
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-md);
+  background: var(--bg-secondary);
+  box-shadow: var(--shadow-sm);
+}
+
+.suggestion:active {
+  transform: scale(0.99);
+}
+
+.suggestion-icon {
+  flex-shrink: 0;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: var(--radius-md);
+  background: var(--primary-light);
+  color: var(--primary-color);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.95rem;
+}
+
+.suggestion-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  min-width: 0;
+}
+
+.suggestion-label {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.suggestion-example {
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
 }
 
 /* Messages Container */
@@ -440,8 +489,8 @@ body {
 .input-section {
   background: var(--bg-primary);
   border-top: 1px solid var(--border-color);
-  padding: 1.5rem;
-  padding-bottom: calc(1.5rem + env(safe-area-inset-bottom));
+  padding: 0.875rem 1rem;
+  padding-bottom: calc(0.875rem + env(safe-area-inset-bottom));
   flex-shrink: 0;
   min-height: var(--input-section-height);
   display: flex;
@@ -459,9 +508,10 @@ body {
   align-items: flex-end;
   gap: 0.75rem;
   background: var(--bg-input);
-  border: 2px solid var(--border-color);
-  border-radius: var(--radius-xl);
-  padding: 0.75rem 1rem;
+  border: 1px solid var(--border-color);
+  border-radius: 1.5rem;
+  padding: 0.5rem 0.5rem 0.5rem 1.125rem;
+  align-items: center;
   transition: var(--transition);
   box-shadow: var(--shadow-sm);
 }
@@ -477,7 +527,7 @@ body {
   outline: none;
   background: transparent;
   color: var(--text-primary);
-  font-size: 0.9375rem;
+  font-size: 1rem;
   line-height: 1.5;
   resize: none;
   min-height: 1.5rem;
@@ -496,12 +546,13 @@ body {
 }
 
 .btn-send {
-  width: 2.25rem;
-  height: 2.25rem;
+  width: 2.5rem;
+  height: 2.5rem;
+  flex-shrink: 0;
   border: none;
   background: var(--primary-color);
   color: white;
-  border-radius: var(--radius-md);
+  border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -512,12 +563,11 @@ body {
 
 .btn-send:hover:not(:disabled) {
   background: var(--primary-hover);
-  transform: translateY(-1px);
-  box-shadow: var(--shadow-md);
 }
 
 .btn-send:disabled {
-  background: var(--text-tertiary);
+  background: var(--border-color);
+  color: var(--text-tertiary);
   cursor: not-allowed;
   transform: none;
 }
@@ -535,12 +585,19 @@ body {
 .character-count {
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
+  order: 2;
+}
+
+/* The count only matters near the 2,000-character limit. */
+.character-count:not(.near-limit) {
+  display: none;
 }
 
 .powered-by {
   display: block;
+  flex: 1;
   min-width: 0;
-  text-align: right;
+  text-align: center;
   overflow-wrap: anywhere;
 }
 
@@ -671,35 +728,20 @@ body {
 /* Responsive Design */
 @media (max-width: 768px) {
   :root {
-    --header-height: 4rem;
-    --input-section-height: 7rem;
+    --header-height: 3.5rem;
+    --input-section-height: auto;
   }
-  
+
   .header-content {
-    padding: 1rem;
+    padding: 0 0.75rem 0 1rem;
   }
-  
-  .logo-text {
-    font-size: 1.25rem;
-  }
-  
+
   .welcome-title {
     font-size: 1.5rem;
   }
-  
+
   .welcome-subtitle {
-    font-size: 1rem;
-  }
-  
-  .suggestion-chips {
-    flex-direction: column;
-    align-items: center;
-  }
-  
-  .chip {
-    width: 100%;
-    max-width: 280px;
-    justify-content: center;
+    margin-bottom: 1.5rem;
   }
   
   .messages-container {
@@ -719,8 +761,8 @@ body {
   }
   
   .input-section {
-    padding: 1rem;
-    padding-bottom: calc(1rem + env(safe-area-inset-bottom));
+    padding: 0.75rem;
+    padding-bottom: calc(0.75rem + env(safe-area-inset-bottom));
   }
   
   .toast {
@@ -730,22 +772,19 @@ body {
 }
 
 @media (max-width: 480px) {
-  :root {
-    --header-height: 3.5rem;
-    --input-section-height: 6.5rem;
+  .welcome-section {
+    padding: 1.5rem 1rem;
   }
-  
-  .welcome-content {
-    padding: 0 1rem;
+
+  /* One card per row on phones, so the text never gets squeezed. */
+  .suggestions {
+    grid-template-columns: 1fr;
+    gap: 0.5rem;
   }
-  
-  .input-wrapper {
-    padding: 0.625rem 0.875rem;
-  }
-  
-  .btn-send {
-    width: 2rem;
-    height: 2rem;
+
+  .suggestion {
+    min-height: 3.5rem;
+    padding: 0.625rem 0.75rem;
   }
   
   .messages-container {

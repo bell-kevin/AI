@@ -368,10 +368,9 @@ class ChatBot {
     this.modelStatus = document.getElementById('modelStatus');
     this.progressBar = document.getElementById('modelProgress');
     this.progressFill = document.getElementById('modelProgressFill');
-    this.attachBtn = document.getElementById('attachBtn');
     
     // Suggestion chips
-    this.suggestionChips = document.querySelectorAll('.chip');
+    this.suggestionChips = document.querySelectorAll('.suggestion');
   }
 
   initializeEventListeners() {
@@ -426,6 +425,8 @@ class ChatBot {
     // Update send button state
     this.sendBtn.disabled = !value || this.isTyping;
     
+    this.charCount.classList.toggle('near-limit', length > 1500);
+
     // Update character count color
     if (length > 1800) {
       this.charCount.style.color = 'var(--error-color)';
@@ -841,6 +842,8 @@ class ChatBot {
 
   setTheme(theme) {
     document.documentElement.setAttribute('data-theme', theme);
+    const themeColor = document.querySelector('meta[name="theme-color"]');
+    if (themeColor) themeColor.setAttribute('content', theme === 'dark' ? '#0f172a' : '#ffffff');
     localStorage.setItem('chatbot-theme', theme);
     
     const icon = this.themeToggle.querySelector('i');
