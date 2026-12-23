@@ -15,7 +15,7 @@ const SYSTEM_PROMPT =
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
 // Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-23g';
+const ASSET_VERSION = '2026-12-23h';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
@@ -639,7 +639,30 @@ class ChatBot {
     try {
       // Look facts up while the model loads, so the two waits overlap.
       const lookup = this.lookUp(message);
-      const engine = await this.loadEngine();
+      const engineReady = this.loadEngine();
+
+      // A plain weather question gets its answer straight from the forecast
+      // while the model is still loading, which can take a minute on a phone.
+      // The model keeps loading for the next question.
+      if (!this.engine) {
+        const early = await lookup;
+        if (early.quickAnswer && !this.engine) {
+          engineReady.catch(() => {});
+          this.hideTypingIndicator();
+          const bubble = this.addMessage('', 'bot');
+          bubble.innerHTML = renderMarkdown(early.quickAnswer);
+          this.addSources(bubble, early.sources, early.calculation);
+          this.chatHistory.push(
+            { role: 'user', content: message },
+            { role: 'assistant', content: early.quickAnswer }
+          );
+          this.isTyping = false;
+          this.handleInputChange();
+          return;
+        }
+      }
+
+      const engine = await engineReady;
       const { facts, sources, calculation } = await lookup;
       const messages = [
         { role: 'system', content: SYSTEM_PROMPT },
@@ -702,7 +725,7 @@ class ChatBot {
       return await lookups.lookUp(message);
     } catch (err) {
       console.warn('Lookups unavailable', err);
-      return { facts: [], sources: [], calculation: null };
+      return { facts: [], sources: [], calculation: null, quickAnswer: null };
     }
   }
 
