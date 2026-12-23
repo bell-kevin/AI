@@ -16,7 +16,7 @@ const SYSTEM_PROMPT =
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
 // Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-23t';
+const ASSET_VERSION = '2026-12-23u';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
@@ -802,26 +802,12 @@ class ChatBot {
     }
   }
 
-  // When the model is already saved on this device, start loading it as soon
-  // as the page opens, so it's often ready by the time the first question is
-  // typed. A model that isn't saved yet waits for the visitor, so nobody gets a
-  // 1 GB download just for opening the page.
+  // Start loading the model as soon as the page opens, downloading it first if
+  // it isn't saved yet, so it's often ready by the first question that needs
+  // it. Instant answers (weather, math, words and the rest) never wait on it.
   async loadIfSaved() {
-    try {
-      if (!navigator.gpu || typeof caches === 'undefined' || !(await caches.has('webllm/model'))) return;
-      const skipped = skippedModelId();
-      const first = modelsInOrder().find((m) => m.id !== skipped);
-      const cache = await caches.open('webllm/model');
-      const urls = new Set((await cache.keys()).map((r) => r.url));
-      const listUrl = [...urls].find((url) => url.includes(first.id) && url.endsWith('tensor-cache.json'));
-      if (!listUrl) return;
-      // Every weight file has to be there; a half-finished download waits too.
-      const { records } = await (await cache.match(listUrl)).json();
-      const saved = records.every((record) => urls.has(new URL(record.dataPath, listUrl).href));
-      if (saved) this.loadEngine({ onlySaved: true }).catch(() => {});
-    } catch (err) {
-      console.warn('Could not check for a saved model', err);
-    }
+    if (!navigator.gpu) return;
+    this.loadEngine().catch((err) => console.warn('Model could not load on page open', err));
   }
 
   initializeElements() {
@@ -1014,6 +1000,9 @@ class ChatBot {
         }
       }
 
+      // The download started when the page opened; offer instant questions
+      // while this one waits for it.
+      if (this.downloading) this.showWaitTips();
       const engine = await this.loadEngine();
       if (!stillCurrent()) return;
       const { facts, sources, calculation } = await lookup;
@@ -1279,6 +1268,7 @@ class ChatBot {
     if (!cached && cacheBackend === 'cache') {
       try {
         const speedSamples = [];
+        this.downloading = true;
         if (this.waitingForModel) this.showWaitTips();
         await prefetchModel(webllm, model, (done, total, retrying, background) => {
           if (attempt !== this.loadAttempt) return;
@@ -1298,8 +1288,10 @@ class ChatBot {
         });
       } catch (err) {
         this.loadAttempt++;
+        this.downloading = false;
         throw err;
       }
+      this.downloading = false;
       haveWeights = true;
     }
 
