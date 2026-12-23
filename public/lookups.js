@@ -193,8 +193,14 @@ const WEATHER_WORDS =
 // conditions somewhere.
 const CONDITIONS_CUE =
   /\b(today|tonight|tomorrow|now|currently|outside|this (morning|afternoon|evening|week|weekend)|next (week|few days)|will it|is it (going to )?|going to|should i (bring|wear|take))\b/i;
-const TIME_WORDS =
-  /^(today|tonight|tomorrow|now|right now|this (morning|afternoon|evening|week|weekend)|next week|(the )?(morning|afternoon|evening|weekend|week)|fahrenheit|celsius)$/i;
+const WEEKDAYS = '(sunday|monday|tuesday|wednesday|thursday|friday|saturday)';
+const TIME_WORDS = new RegExp(
+  `^(today|tonight|tomorrow|now|right now|this (morning|afternoon|evening|week|weekend)|next week|(the )?(morning|afternoon|evening|weekend|week)|fahrenheit|celsius|(this |next |on )?${WEEKDAYS})$`,
+  'i'
+);
+
+// The first four codes describe the whole sky; the rest come and go.
+const STEADY_CODES = new Set([0, 1, 2, 3]);
 
 const WEATHER_CODES = {
   0: 'clear sky',
@@ -254,13 +260,13 @@ function placeFrom(text) {
   // is just "Clearfield, Utah". "St.", "Mt." and "Ft." don't end a sentence.
   text = text.split(/(?<!\b(?:St|Mt|Ft|Pt))\.(?:\s|$)/i)[0];
   // A phrase that starts with a time word ("for tomorrow in Ogden") isn't the place.
-  if (/^(today|tonight|tomorrow|now|this|next|the (morning|afternoon|evening|weekend|week))\b/i.test(text)) {
+  if (new RegExp(`^(today|tonight|tomorrow|now|this|next|the (morning|afternoon|evening|weekend|week)|${WEEKDAYS})\\b`, 'i').test(text)) {
     return null;
   }
   // Stop at words about time, which come after the place.
   const place = text
     .split(
-      /\s+(?:today|tonight|tomorrow|now|right now|this|next|on|over|during|later|in the|at the)\b/i
+      new RegExp(`\\s+(?:today|tonight|tomorrow|now|right now|this|next|on|over|during|later|in the|at the|${WEEKDAYS})\\b`, 'i')
     )[0]
     .replace(/^the\s+/i, '')
     .replace(/[\s,.]+$/, '')
@@ -417,6 +423,43 @@ function usesFahrenheit() {
   return /^en-(US|LR)$|^my\b/i.test(navigator.language || '');
 }
 
+// A plain weather question the page can answer by itself, without the model:
+// "What's the weather today?", "weather in Ogden tomorrow", "forecast for
+// Saturday". Only questions made of these words (plus the place) qualify, so
+// "this weekend", "tonight" or "How does weather affect mood?" go to the model.
+const PLAIN_WEATHER_WORDS = new RegExp(
+  `\\b(whats|what|hows|how|is|it|the|weather|forecast|temperature|like|going|to|be|` +
+    `today|tomorrow|now|right|currently|current|outside|here|tell|me|give|show|please|for|in|at|on|` +
+    `${WEEKDAYS.slice(1, -1)})\\b`,
+  'gi'
+);
+
+export function isSimpleWeatherQuestion(question) {
+  if (question.length > 120 || !/\b(weather|forecast|temperature)\b/i.test(question)) return false;
+  const place = placeFromQuestion(question);
+  const rest = (place ? question.replace(place, ' ') : question)
+    .toLowerCase()
+    .replace(/['’]/g, '')
+    .replace(PLAIN_WEATHER_WORDS, ' ')
+    .replace(/[\s?.!,'’]/g, '');
+  return rest === '';
+}
+
+// Which forecast day the question is about: 0 today, 1 tomorrow, or a weekday.
+function dayAsked(question, dates) {
+  if (/\btomorrow\b/i.test(question)) return 1;
+  const named = question.match(/\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/i);
+  if (named) {
+    const index = dates.findIndex(
+      (date) =>
+        new Date(`${date}T12:00`).toLocaleDateString('en-US', { weekday: 'long' }).toLowerCase() ===
+        named[1].toLowerCase()
+    );
+    if (index >= 0) return index;
+  }
+  return 0;
+}
+
 async function weatherFact(question) {
   const place = placeFromQuestion(question);
   const location = place ? await geocode(place) : await deviceLocation();
@@ -434,10 +477,11 @@ async function weatherFact(question) {
   const unit = fahrenheit ? '°F' : '°C';
   const wind = fahrenheit ? 'mph' : 'km/h';
   const url =
-    'https://api.open-meteo.com/v1/forecast?timezone=auto&forecast_days=3' +
+    'https://api.open-meteo.com/v1/forecast?timezone=auto&forecast_days=7' +
     `&latitude=${location.latitude}&longitude=${location.longitude}` +
     '&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m' +
     '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max' +
+    // Asks for a week, so "on Saturday" has a day to answer from.
     (fahrenheit ? '&temperature_unit=fahrenheit&wind_speed_unit=mph' : '');
   const data = await fetchJson(url);
   if (data.error) throw new Error(data.reason || 'weather lookup failed');
@@ -457,13 +501,45 @@ async function weatherFact(question) {
   const where = location.isDevice
     ? `${location.label} (the user's current location, from their device)`
     : location.label;
+
+  // The answer the page gives by itself for a plain weather question.
+  const dayName = (i) =>
+    i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : new Date(`${d.time[i]}T12:00`).toLocaleDateString('en-US', { weekday: 'long' });
+  const dayLine = (i) => {
+    const code = d.weather_code[i];
+    const sky = WEATHER_CODES[code] || 'mixed weather';
+    const look = STEADY_CODES.has(code) ? sky : `${sky} at times`;
+    return (
+      `${look[0].toUpperCase()}${look.slice(1)}, with a high of ${round(d.temperature_2m_max[i])}${unit} ` +
+      `and a low of ${round(d.temperature_2m_min[i])}${unit}, and a ` +
+      `${d.precipitation_probability_max[i] ?? 0}% chance of rain or snow.`
+    );
+  };
+  const inPlace = location.label === 'your location' ? 'where you are' : `in ${location.label}`;
+  // "it's clear and 18°F", or "there's light snow and it's 30°F".
+  const NOW_WORDS = { 0: 'clear', 1: 'mostly clear', 2: 'partly cloudy', 3: 'overcast', 45: 'foggy', 48: 'foggy' };
+  const temp = `${round(c.temperature_2m)}${unit} (feels like ${round(c.apparent_temperature)}${unit})`;
+  const nowLine =
+    c.weather_code in NOW_WORDS
+      ? `it's ${NOW_WORDS[c.weather_code]} and ${temp}`
+      : `there's ${WEATHER_CODES[c.weather_code] || 'mixed weather'} and it's ${temp}`;
+  const asked = dayAsked(question, d.time);
+  const quick =
+    asked === 0
+      ? `Right now ${inPlace} ${nowLine}.\n\n**Today:** ${dayLine(0)}`
+      : `**${dayName(asked)} ${inPlace}:** ${dayLine(asked)}\n\nRight now ${nowLine}.`;
+
+  // Only today and the next two days go to the model, to keep its reading short.
+  const shownDays = days.slice(0, 3);
+  if (asked > 2) shownDays.push(days[asked]);
   return {
+    quick: isSimpleWeatherQuestion(question) ? quick : null,
     fact:
       `Weather for ${where} from Open-Meteo. ` +
       `Right now: ${WEATHER_CODES[c.weather_code] || 'mixed weather'}, ` +
       `${round(c.temperature_2m)}${unit} (feels like ${round(c.apparent_temperature)}${unit}), ` +
       `humidity ${c.relative_humidity_2m}%, wind ${round(c.wind_speed_10m)} ${wind}. ` +
-      `Forecast, where each day's conditions are the worst expected at any time that day: ${days.join('. ')}. ` +
+      `Forecast, where each day's conditions are the worst expected at any time that day: ${shownDays.join('. ')}. ` +
       'Say which place this weather is for, and keep "right now" apart from the day\'s forecast.',
     source: {
       kind: location.label === 'your location' ? 'Weather for your location' : `Weather for ${location.label}`,
@@ -488,6 +564,16 @@ export function wordFromQuestion(question) {
     if (match) return match[1].trim().toLowerCase();
   }
   return null;
+}
+
+// "**phantasmic**" and a line for each meaning: "- *adjective:* Like a phantasm..."
+function definitionAnswer(word, lines) {
+  const items = lines.slice(0, 3).map((line) => {
+    const [, part, text] = line.match(/^\((.+?)\) (.*)$/) || [null, '', line];
+    const sentence = text.charAt(0).toUpperCase() + text.slice(1);
+    return part ? `- *${part}:* ${sentence}` : `- ${sentence}`;
+  });
+  return `**${word}**\n${items.join('\n')}`;
 }
 
 function stripHtml(html) {
@@ -525,6 +611,7 @@ async function wiktionaryFact(word) {
   if (!lines.length) return null;
   return {
     fact: `Dictionary meanings of "${word}" from Wiktionary: ${lines.join(' ')}`,
+    quick: definitionAnswer(word, lines),
     source: {
       kind: 'Definition',
       label: `Wiktionary: ${word}`,
@@ -569,6 +656,7 @@ async function freeDictionaryFact(word) {
   if (!lines.length) return null;
   return {
     fact: `Dictionary meanings of "${word}": ${lines.join(' ')}`,
+    quick: definitionAnswer(word, lines),
     source: {
       kind: 'Definition',
       label: `Wiktionary: ${word}`,
@@ -609,7 +697,25 @@ export function wikiSubject(question) {
   return null;
 }
 
-async function wikipediaFact(subject) {
+// "Who is Dallin H. Oaks?" or "What was the Berlin Wall?", with nothing more asked.
+const PLAIN_FACT_QUESTION = /^(?:who|what)(?:\s+(?:is|was|are|were)|'s)\s+(?:the\s+|a\s+|an\s+)?([^?!,]+?)[?.!]*$/i;
+
+// The article's first sentences, cut at a sentence end after about 300
+// characters. A period after one capital letter ("Dallin H. Oaks") isn't one.
+function summaryOf(extract) {
+  const text = extract.replace(/\s+/g, ' ').trim();
+  const ends = [...text.matchAll(/(?<![A-Z]|\b[A-Z][a-z]|\b(?:St|Mt|Dr|Mr|Mrs|Ms|Jr|Sr|U\.S))[.!?](?=\s+[A-Z(]|$)/g)].map(
+    (m) => m.index + 1
+  );
+  const cut = ends.find((end) => end >= 160) || ends[ends.length - 1] || text.length;
+  return text.slice(0, Math.min(cut, 600)).trim();
+}
+
+const sameName = (a, b) =>
+  a.toLowerCase().replace(/\s*\(.*?\)\s*/g, '').replace(/[^a-z0-9]+/g, ' ').trim() ===
+  b.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+async function wikipediaFact(subject, question = '') {
   const url =
     'https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&origin=*' +
     '&generator=search&gsrlimit=3&prop=extracts|info&inprop=url&exintro=1&explaintext=1' +
@@ -621,6 +727,12 @@ async function wikipediaFact(subject) {
   if (!page) return null;
   return {
     fact: `Wikipedia article "${page.title}": ${page.extract.replace(/\s+/g, ' ').trim()}`,
+    // Only when the article is plainly the one asked about.
+    quick:
+      PLAIN_FACT_QUESTION.test(question.trim()) &&
+      sameName(page.title, question.trim().match(PLAIN_FACT_QUESTION)[1])
+        ? summaryOf(page.extract)
+        : null,
     source: { kind: 'Facts', label: `Wikipedia: ${page.title}`, url: page.fullurl },
   };
 }
@@ -628,15 +740,31 @@ async function wikipediaFact(subject) {
 // ---------- All together ----------
 
 // Returns { facts: [strings for the model], sources: [{kind, label, url}],
-// calculation: "15% × 90 = 13.5" or null }.
+// calculation: "15% × 90 = 13.5" or null, quickAnswer: text or null }.
 // Questions where today's date matters. Without this check the model tends to
 // mention the date in every answer.
 const DATE_CUE =
   /\b(today|tonight|tomorrow|yesterday|date|day|days|week|weekend|month|year|years|time|now|current(ly)?|latest|recent(ly)?|this|next|last|age|old|born|ago|since|until|till|left|how long|when|birthday|christmas|holiday|season|president)\b/i;
 
+// Words that can be in a calculation question without asking anything else.
+const MATH_WORDS =
+  /\b(what|whats|what's|is|calculate|compute|work out|how much|solve|equals?|a|an|the|tip|on|of|percent|plus|minus|times|divided|multiplied|by|over|squared|cubed|to|power|square|root|sqrt|please|x)\b/gi;
+
+export function isOnlyMath(question) {
+  return (
+    question
+      .toLowerCase()
+      .replace(MATH_WORDS, ' ')
+      .replace(/[\d\s.,$%+\-*/^()×÷=?!]/g, '') === ''
+  );
+}
+
 export async function lookUp(question) {
   const facts = [];
   const sources = [];
+  // A finished answer for a plain weather question, so the page can reply
+  // before the model has loaded.
+  let quickAnswer = null;
 
   const math = mathFact(question);
   if (math) facts.push(math);
@@ -647,6 +775,18 @@ export async function lookUp(question) {
         .replace(/\s*\*\s*/g, ' × ')
         .replace(/\s*\/\s*/g, ' ÷ ')
     : null;
+
+  // A question that is only a calculation ("What is 15% of 90?") is answered
+  // by the calculator alone.
+  if (math && isOnlyMath(question)) {
+    const result = math.split(' = ').pop();
+    // Money gets cents: "$9.10", not "9.1".
+    const value = Number(result.replace(/,/g, ''));
+    const shown = /\$/.test(question) && Number.isFinite(value)
+      ? `$${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+      : result;
+    quickAnswer = `The answer is **${shown}**.`;
+  }
 
   const jobs = [];
   const word = wordFromQuestion(question);
@@ -668,7 +808,7 @@ export async function lookUp(question) {
       // With no article to go on, the model should say it isn't sure rather
       // than answer from memory as if it had checked.
       jobs.push(
-        wikipediaFact(subject).then(
+        wikipediaFact(subject, question).then(
           (found) =>
             found || {
               fact: `Wikipedia lookup: no article was found for "${subject}". If you aren't sure of the answer, say so.`,
@@ -683,6 +823,7 @@ export async function lookUp(question) {
     if (result.status === 'fulfilled' && result.value) {
       facts.push(result.value.fact);
       if (result.value.source) sources.push(result.value.source);
+      if (result.value.quick) quickAnswer = result.value.quick;
     } else if (result.status === 'rejected') {
       console.warn('Lookup failed', result.reason);
     }
@@ -690,5 +831,5 @@ export async function lookUp(question) {
   // Give the date when the question is about time, or when a looked-up fact
   // (like "is the current president") depends on today's date.
   if (DATE_CUE.test(question) || sources.length) facts.unshift(dateFact());
-  return { facts, sources, calculation };
+  return { facts, sources, calculation, quickAnswer };
 }
