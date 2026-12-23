@@ -844,7 +844,7 @@ export function holidayAnswer(question, now = new Date()) {
   if (!named && /\bnext year\b/.test(q)) year += 1;
   if (!named && /\blast year\b/.test(q)) year -= 1;
   let date = holiday.date(year);
-  if (!named && !/\b(next|last) year\b/.test(q) && date < today) {
+  if (!named && !/\b(next|last|this) year\b/.test(q) && date < today) {
     year += 1;
     date = holiday.date(year);
   }
@@ -915,11 +915,13 @@ const CURRENCY_REGEX = new RegExp(
 export function currencyQuestion(question) {
   if (!/\b(to|in|into|as|convert|worth|exchange|rate)\b/i.test(question)) return null;
   const found = [];
+  const mentions = [];
   for (const match of question.matchAll(CURRENCY_REGEX)) {
     const index = match.slice(1).findIndex(Boolean);
     const { code } = CURRENCY_PATTERN[index];
     // "try" is also a word; only count it in capitals, as the code.
     if (code === 'TRY' && match[0] === 'try') continue;
+    mentions.push({ code, start: match.index, end: match.index + match[0].length });
     if (!found.includes(code)) found.push(code);
   }
   if (found.length !== 2) return null;
@@ -927,7 +929,17 @@ export function currencyQuestion(question) {
   let amount = number ? Number(number[1].replace(/,/g, '')) : 1;
   if (number && number[2]) amount *= /m/i.test(number[2]) ? 1e6 : 1e3;
   if (!Number.isFinite(amount) || amount <= 0) return null;
-  return { amount, from: found[0], to: found[1] };
+  // The amount's own currency is the one written right next to it: "100
+  // dollars" or "$100". "How many euros is 100 dollars?" converts dollars.
+  let from = found[0];
+  if (number) {
+    const numStart = number.index;
+    const numEnd = number.index + number[0].length;
+    const next = mentions.find((m) => m.start >= numEnd && /^\s*$/.test(question.slice(numEnd, m.start)));
+    const before = mentions.find((m) => m.end <= numStart && /^\s*$/.test(question.slice(m.end, numStart)));
+    if (next || before) from = (next || before).code;
+  }
+  return { amount, from, to: found.find((code) => code !== from) };
 }
 
 function money(value, code) {
