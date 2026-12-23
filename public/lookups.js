@@ -525,7 +525,7 @@ async function weatherFact(question) {
   const shownDays = days.slice(0, 3);
   if (asked > 2) shownDays.push(days[asked]);
   return {
-    quick,
+    quick: isSimpleWeatherQuestion(question) ? quick : null,
     fact:
       `Weather for ${where} from Open-Meteo. ` +
       `Right now: ${WEATHER_CODES[c.weather_code] || 'mixed weather'}, ` +
@@ -556,6 +556,16 @@ export function wordFromQuestion(question) {
     if (match) return match[1].trim().toLowerCase();
   }
   return null;
+}
+
+// "**phantasmic**" and a line for each meaning: "- *adjective:* Like a phantasm..."
+function definitionAnswer(word, lines) {
+  const items = lines.slice(0, 3).map((line) => {
+    const [, part, text] = line.match(/^\((.+?)\) (.*)$/) || [null, '', line];
+    const sentence = text.charAt(0).toUpperCase() + text.slice(1);
+    return part ? `- *${part}:* ${sentence}` : `- ${sentence}`;
+  });
+  return `**${word}**\n${items.join('\n')}`;
 }
 
 function stripHtml(html) {
@@ -593,6 +603,7 @@ async function wiktionaryFact(word) {
   if (!lines.length) return null;
   return {
     fact: `Dictionary meanings of "${word}" from Wiktionary: ${lines.join(' ')}`,
+    quick: definitionAnswer(word, lines),
     source: {
       kind: 'Definition',
       label: `Wiktionary: ${word}`,
@@ -637,6 +648,7 @@ async function freeDictionaryFact(word) {
   if (!lines.length) return null;
   return {
     fact: `Dictionary meanings of "${word}": ${lines.join(' ')}`,
+    quick: definitionAnswer(word, lines),
     source: {
       kind: 'Definition',
       label: `Wiktionary: ${word}`,
@@ -677,7 +689,25 @@ export function wikiSubject(question) {
   return null;
 }
 
-async function wikipediaFact(subject) {
+// "Who is Dallin H. Oaks?" or "What was the Berlin Wall?", with nothing more asked.
+const PLAIN_FACT_QUESTION = /^(?:who|what)(?:\s+(?:is|was|are|were)|'s)\s+(?:the\s+|a\s+|an\s+)?([^?!,]+?)[?.!]*$/i;
+
+// The article's first sentences, cut at a sentence end after about 300
+// characters. A period after one capital letter ("Dallin H. Oaks") isn't one.
+function summaryOf(extract) {
+  const text = extract.replace(/\s+/g, ' ').trim();
+  const ends = [...text.matchAll(/(?<![A-Z]|\b[A-Z][a-z]|\b(?:St|Mt|Dr|Mr|Mrs|Ms|Jr|Sr|U\.S))[.!?](?=\s+[A-Z(]|$)/g)].map(
+    (m) => m.index + 1
+  );
+  const cut = ends.find((end) => end >= 160) || ends[ends.length - 1] || text.length;
+  return text.slice(0, Math.min(cut, 600)).trim();
+}
+
+const sameName = (a, b) =>
+  a.toLowerCase().replace(/\s*\(.*?\)\s*/g, '').replace(/[^a-z0-9]+/g, ' ').trim() ===
+  b.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+async function wikipediaFact(subject, question = '') {
   const url =
     'https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&origin=*' +
     '&generator=search&gsrlimit=3&prop=extracts|info&inprop=url&exintro=1&explaintext=1' +
@@ -689,6 +719,12 @@ async function wikipediaFact(subject) {
   if (!page) return null;
   return {
     fact: `Wikipedia article "${page.title}": ${page.extract.replace(/\s+/g, ' ').trim()}`,
+    // Only when the article is plainly the one asked about.
+    quick:
+      PLAIN_FACT_QUESTION.test(question.trim()) &&
+      sameName(page.title, question.trim().match(PLAIN_FACT_QUESTION)[1])
+        ? summaryOf(page.extract)
+        : null,
     source: { kind: 'Facts', label: `Wikipedia: ${page.title}`, url: page.fullurl },
   };
 }
@@ -701,6 +737,19 @@ async function wikipediaFact(subject) {
 // mention the date in every answer.
 const DATE_CUE =
   /\b(today|tonight|tomorrow|yesterday|date|day|days|week|weekend|month|year|years|time|now|current(ly)?|latest|recent(ly)?|this|next|last|age|old|born|ago|since|until|till|left|how long|when|birthday|christmas|holiday|season|president)\b/i;
+
+// Words that can be in a calculation question without asking anything else.
+const MATH_WORDS =
+  /\b(what|whats|what's|is|calculate|compute|work out|how much|solve|equals?|a|an|the|tip|on|of|percent|plus|minus|times|divided|multiplied|by|over|squared|cubed|to|power|square|root|sqrt|please|x)\b/gi;
+
+export function isOnlyMath(question) {
+  return (
+    question
+      .toLowerCase()
+      .replace(MATH_WORDS, ' ')
+      .replace(/[\d\s.,$%+\-*/^()×÷=?!]/g, '') === ''
+  );
+}
 
 export async function lookUp(question) {
   const facts = [];
@@ -718,6 +767,18 @@ export async function lookUp(question) {
         .replace(/\s*\*\s*/g, ' × ')
         .replace(/\s*\/\s*/g, ' ÷ ')
     : null;
+
+  // A question that is only a calculation ("What is 15% of 90?") is answered
+  // by the calculator alone.
+  if (math && isOnlyMath(question)) {
+    const result = math.split(' = ').pop();
+    // Money gets cents: "$9.10", not "9.1".
+    const value = Number(result.replace(/,/g, ''));
+    const shown = /\$/.test(question) && Number.isFinite(value)
+      ? `$${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+      : result;
+    quickAnswer = `The answer is **${shown}**.`;
+  }
 
   const jobs = [];
   const word = wordFromQuestion(question);
@@ -739,7 +800,7 @@ export async function lookUp(question) {
       // With no article to go on, the model should say it isn't sure rather
       // than answer from memory as if it had checked.
       jobs.push(
-        wikipediaFact(subject).then(
+        wikipediaFact(subject, question).then(
           (found) =>
             found || {
               fact: `Wikipedia lookup: no article was found for "${subject}". If you aren't sure of the answer, say so.`,
@@ -754,7 +815,7 @@ export async function lookUp(question) {
     if (result.status === 'fulfilled' && result.value) {
       facts.push(result.value.fact);
       if (result.value.source) sources.push(result.value.source);
-      if (result.value.quick && isSimpleWeatherQuestion(question)) quickAnswer = result.value.quick;
+      if (result.value.quick) quickAnswer = result.value.quick;
     } else if (result.status === 'rejected') {
       console.warn('Lookup failed', result.reason);
     }
