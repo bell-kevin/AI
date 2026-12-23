@@ -3,7 +3,7 @@
 // wrong most, the page finds the facts itself and hands them to the model.
 // Every service here is free, needs no key and allows requests from a browser.
 //
-// - Today's date and time: from the visitor's device, on every question.
+// - Today's date and time: from the visitor's device, when the question needs it.
 // - Math: worked out here, with no eval, when the question has a calculation.
 // - Weather: Open-Meteo (open-meteo.com), for weather questions.
 // - Word meanings: Free Dictionary API (dictionaryapi.dev), for "what does X mean".
@@ -431,8 +431,13 @@ async function wikipediaFact(subject) {
 // ---------- All together ----------
 
 // Returns { facts: [strings for the model], sources: [{label, url}] }.
+// Questions where today's date matters. Without this check the model tends to
+// mention the date in every answer.
+const DATE_CUE =
+  /\b(today|tonight|tomorrow|yesterday|date|day|days|week|weekend|month|year|years|time|now|current(ly)?|latest|recent(ly)?|this|next|last|age|old|born|ago|since|until|till|left|how long|when|birthday|christmas|holiday|season|president)\b/i;
+
 export async function lookUp(question) {
-  const facts = [dateFact()];
+  const facts = [];
   const sources = [];
 
   const math = mathFact(question);
@@ -466,5 +471,8 @@ export async function lookUp(question) {
       console.warn('Lookup failed', result.reason);
     }
   }
+  // Give the date when the question is about time, or when a looked-up fact
+  // (like "is the current president") depends on today's date.
+  if (DATE_CUE.test(question) || sources.length) facts.unshift(dateFact());
   return { facts, sources };
 }

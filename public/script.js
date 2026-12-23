@@ -773,6 +773,11 @@ class ChatBot {
     
     content.appendChild(bubble);
     content.appendChild(time);
+    // On phones the time is hidden until the message is tapped.
+    bubble.addEventListener('click', (event) => {
+      if (event.target.closest('a')) return;
+      messageElement.classList.toggle('show-time');
+    });
     messageElement.appendChild(avatar);
     messageElement.appendChild(content);
     
