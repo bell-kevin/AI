@@ -407,7 +407,7 @@ async function weatherFact(question) {
       `humidity ${c.relative_humidity_2m}%, wind ${round(c.wind_speed_10m)} ${wind}. ` +
       days.join('. ') +
       '.',
-    source: { label: 'Open-Meteo', url: 'https://open-meteo.com/' },
+    source: { kind: 'Weather', label: 'Open-Meteo', url: 'https://open-meteo.com/' },
   };
 }
 
@@ -464,6 +464,7 @@ async function wiktionaryFact(word) {
   return {
     fact: `Dictionary meanings of "${word}" from Wiktionary: ${lines.join(' ')}`,
     source: {
+      kind: 'Definition',
       label: `Wiktionary: ${word}`,
       url: `https://en.wiktionary.org/wiki/${encodeURIComponent(word)}`,
     },
@@ -507,6 +508,7 @@ async function freeDictionaryFact(word) {
   return {
     fact: `Dictionary meanings of "${word}": ${lines.join(' ')}`,
     source: {
+      kind: 'Definition',
       label: `Wiktionary: ${word}`,
       url: `https://en.wiktionary.org/wiki/${encodeURIComponent(word)}`,
     },
@@ -557,13 +559,13 @@ async function wikipediaFact(subject) {
   if (!page) return null;
   return {
     fact: `Wikipedia article "${page.title}": ${page.extract.replace(/\s+/g, ' ').trim()}`,
-    source: { label: `Wikipedia: ${page.title}`, url: page.fullurl },
+    source: { kind: 'Facts', label: `Wikipedia: ${page.title}`, url: page.fullurl },
   };
 }
 
 // ---------- All together ----------
 
-// Returns { facts: [strings for the model], sources: [{label, url}],
+// Returns { facts: [strings for the model], sources: [{kind, label, url}],
 // calculation: "15% × 90 = 13.5" or null }.
 // Questions where today's date matters. Without this check the model tends to
 // mention the date in every answer.
