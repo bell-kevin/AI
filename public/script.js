@@ -9,7 +9,9 @@ const MODELS = {
 const SYSTEM_PROMPT =
   'You are a friendly, helpful assistant on Kevin Bell\'s website. ' +
   'Answer clearly and keep replies short unless the user asks for detail.';
-const HISTORY_TURNS = 6;
+// Both models have a 4096-token window. Keep the conversation well under it
+// (roughly 3 characters per token), leaving room for the reply.
+const HISTORY_CHAR_BUDGET = 7500;
 const NO_WEBGPU_MESSAGE =
   'This chatbot runs the AI right in your browser, and it needs a browser with WebGPU ' +
   'and a working graphics chip to do that. Please try a recent version of Chrome, Edge ' +
@@ -149,10 +151,10 @@ class ChatBot {
 
     try {
       const engine = await this.loadEngine();
-      this.chatHistory.push({ role: 'user', content: message });
       const messages = [
         { role: 'system', content: SYSTEM_PROMPT },
-        ...this.chatHistory.slice(-HISTORY_TURNS),
+        ...this.recentHistory(message),
+        { role: 'user', content: message },
       ];
 
       const stream = await engine.chat.completions.create({
@@ -174,7 +176,7 @@ class ChatBot {
       }
       const reply = this.cleanReply(raw) || 'Sorry, I could not come up with an answer.';
       bubble.textContent = reply;
-      this.chatHistory.push({ role: 'assistant', content: reply });
+      this.chatHistory.push({ role: 'user', content: message }, { role: 'assistant', content: reply });
       this.isTyping = false;
       this.handleInputChange();
     } catch (error) {
@@ -187,6 +189,21 @@ class ChatBot {
       }
       console.error('Chat error:', error);
     }
+  }
+
+  // The most recent complete question-and-answer pairs that fit the budget
+  // together with the new message.
+  recentHistory(newMessage) {
+    let used = newMessage.length;
+    const kept = [];
+    for (let i = this.chatHistory.length - 2; i >= 0; i -= 2) {
+      const pair = this.chatHistory.slice(i, i + 2);
+      const size = pair.reduce((total, m) => total + m.content.length, 0);
+      if (used + size > HISTORY_CHAR_BUDGET) break;
+      used += size;
+      kept.unshift(...pair);
+    }
+    return kept;
   }
 
   // Remove any "thinking" section the model adds before its answer.
@@ -216,15 +233,31 @@ class ChatBot {
             0
           );
           const worker = new Worker(new URL('worker.js', window.location.href), { type: 'module' });
-          const engine = await webllm.CreateWebWorkerMLCEngine(worker, model.id, {
-            initProgressCallback: (report) => {
-              const pct = Math.round((report.progress || 0) * 100);
-              this.setStatus(
-                cached ? `Loading ${model.label}... ${pct}%` : `Downloading ${model.label} (${model.size}, one time only)... ${pct}%`,
-                report.progress || 0
-              );
-            },
+          // WebLLM doesn't notice if the worker itself fails to start, so
+          // listen for that here instead of waiting forever.
+          const workerFailed = new Promise((_, reject) => {
+            worker.addEventListener('error', (event) => {
+              reject(new Error(`The model worker failed to start: ${event.message || 'unknown error'}`));
+            });
           });
+          let engine;
+          try {
+            engine = await Promise.race([
+              webllm.CreateWebWorkerMLCEngine(worker, model.id, {
+                initProgressCallback: (report) => {
+                  const pct = Math.round((report.progress || 0) * 100);
+                  this.setStatus(
+                    cached ? `Loading ${model.label}... ${pct}%` : `Downloading ${model.label} (${model.size}, one time only)... ${pct}%`,
+                    report.progress || 0
+                  );
+                },
+              }),
+              workerFailed,
+            ]);
+          } catch (err) {
+            worker.terminate();
+            throw err;
+          }
           this.engine = engine;
           this.model = model;
           this.setStatus(`Running ${model.label} in your browser`, null);
