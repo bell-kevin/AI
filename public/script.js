@@ -17,6 +17,35 @@ const NO_WEBGPU_MESSAGE =
   'and a working graphics chip to do that. Please try a recent version of Chrome, Edge ' +
   'or Safari (version 26 or newer).';
 
+function errorText(err) {
+  return err ? String(err.message || err) : '';
+}
+
+function isNoGpuError(err) {
+  return /compatible GPU|WebGPU is not available/i.test(errorText(err));
+}
+
+function isStorageError(err) {
+  return /quota|storage|disk full|no space/i.test(
+    errorText(err) + ' ' + (err && err.name ? err.name : '')
+  );
+}
+
+function errorDetails(err) {
+  const text = errorText(err).replace(/\s+/g, ' ').trim();
+  return text ? ` (Details: ${text.slice(0, 160)})` : '';
+}
+
+// DuckDuckGo and in-app browsers on Android run on Android's WebView, which
+// often can't run WebGPU models even when Chrome on the same phone can.
+function browserHint() {
+  const ua = navigator.userAgent || '';
+  if (/DuckDuckGo|; wv\)/i.test(ua)) {
+    return ' This browser is built on Android WebView, which often can\'t run the model. Opening this page in Chrome should work.';
+  }
+  return '';
+}
+
 function isSmallDevice() {
   const ua = navigator.userAgent || '';
   const mobile =
@@ -32,6 +61,7 @@ class ChatBot {
     this.enginePromise = null;
     this.model = null;
     this.chatHistory = [];
+    this.loadAttempt = 0;
     this.initializeElements();
     this.initializeEventListeners();
     this.initializeTheme();
@@ -217,73 +247,101 @@ class ChatBot {
     this.enginePromise = (async () => {
       if (!navigator.gpu) {
         const err = new Error('WebGPU is not available');
-        err.userMessage = NO_WEBGPU_MESSAGE;
+        err.userMessage = NO_WEBGPU_MESSAGE + browserHint();
         throw err;
       }
 
       const webllm = await import(WEBLLM_URL);
-      const choices = isSmallDevice() ? [MODELS.small] : [MODELS.large, MODELS.small];
+      const models = isSmallDevice() ? [MODELS.small] : [MODELS.large, MODELS.small];
+
+      // Try each model with the browser's Cache API first. If the browser runs
+      // out of room for it there, try again with IndexedDB, which some
+      // browsers give more space.
+      const attempts = [];
+      for (const model of models) {
+        attempts.push({ model, cacheBackend: 'cache' }, { model, cacheBackend: 'indexeddb' });
+      }
 
       let lastError;
-      for (const model of choices) {
+      for (let i = 0; i < attempts.length; i++) {
+        const { model, cacheBackend } = attempts[i];
+        const isStorageRetry = cacheBackend === 'indexeddb';
+        if (isStorageRetry && !isStorageError(lastError)) continue;
         try {
-          const cached = await webllm.hasModelInCache(model.id).catch(() => false);
-          this.setStatus(
-            cached ? `Loading ${model.label}...` : `Downloading ${model.label} (${model.size}, one time only)...`,
-            0
-          );
-          const worker = new Worker(new URL('worker.js', window.location.href), { type: 'module' });
-          // WebLLM doesn't notice if the worker itself fails to start, so
-          // listen for that here instead of waiting forever.
-          const workerFailed = new Promise((_, reject) => {
-            worker.addEventListener('error', (event) => {
-              reject(new Error(`The model worker failed to start: ${event.message || 'unknown error'}`));
-            });
-          });
-          let engine;
-          try {
-            engine = await Promise.race([
-              webllm.CreateWebWorkerMLCEngine(worker, model.id, {
-                initProgressCallback: (report) => {
-                  const pct = Math.round((report.progress || 0) * 100);
-                  this.setStatus(
-                    cached ? `Loading ${model.label}... ${pct}%` : `Downloading ${model.label} (${model.size}, one time only)... ${pct}%`,
-                    report.progress || 0
-                  );
-                },
-              }),
-              workerFailed,
-            ]);
-          } catch (err) {
-            worker.terminate();
-            throw err;
-          }
-          this.engine = engine;
-          this.model = model;
-          this.setStatus(`Running ${model.label} in your browser`, null);
-          return engine;
+          return await this.loadModel(webllm, model, cacheBackend);
         } catch (err) {
-          // Errors from the worker can arrive as plain strings.
-          lastError = err instanceof Error ? err : new Error(String(err));
-          console.warn(`Could not load ${model.id}`, lastError);
+          lastError = err;
+          console.warn(`Could not load ${model.id} (${cacheBackend})`, err);
           // Without a usable GPU, the smaller model won't load either.
-          if (/compatible GPU|WebGPU/i.test(lastError.message)) break;
+          if (isNoGpuError(err)) break;
         }
       }
 
       const err = lastError || new Error('Could not load the AI model');
-      err.userMessage = /compatible GPU|WebGPU/i.test(err.message)
-        ? NO_WEBGPU_MESSAGE
-        : "Sorry, this device couldn't load the AI model. It may not have enough graphics memory.";
+      if (isNoGpuError(err)) {
+        err.userMessage = NO_WEBGPU_MESSAGE + browserHint();
+      } else if (isStorageError(err)) {
+        err.userMessage =
+          "Sorry, this browser didn't give the page enough storage space to save the AI model. " +
+          'Freeing up space on the device or using Chrome usually fixes this.' +
+          browserHint() + errorDetails(err);
+      } else {
+        err.userMessage =
+          "Sorry, the AI model couldn't load in this browser. The device may not have enough " +
+          'graphics memory, or the download was interrupted. Please try again, or use Chrome.' +
+          browserHint() + errorDetails(err);
+      }
       throw err;
     })();
 
     // Let a later message try again if loading failed.
     this.enginePromise.catch(() => {
       this.enginePromise = null;
+      this.loadAttempt++;
       this.setStatus('Runs in your browser', null);
     });
     return this.enginePromise;
+  }
+
+  async loadModel(webllm, model, cacheBackend) {
+    const attempt = ++this.loadAttempt;
+    const appConfig = { ...webllm.prebuiltAppConfig, cacheBackend };
+    const cached = await webllm.hasModelInCache(model.id, appConfig).catch(() => false);
+    const label = cached ? `Loading ${model.label}` : `Downloading ${model.label} (${model.size}, one time)`;
+    this.setStatus(`${label}...`, 0);
+
+    const worker = new Worker(new URL('worker.js', window.location.href), { type: 'module' });
+    // WebLLM doesn't notice if the worker itself fails to start, so listen
+    // for that here instead of waiting forever.
+    const workerFailed = new Promise((_, reject) => {
+      worker.addEventListener('error', (event) => {
+        reject(new Error(`The model worker failed: ${event.message || 'unknown error'}`));
+      });
+    });
+
+    try {
+      const engine = await Promise.race([
+        webllm.CreateWebWorkerMLCEngine(worker, model.id, {
+          appConfig,
+          initProgressCallback: (report) => {
+            // Progress messages can still arrive after a failed attempt.
+            if (attempt !== this.loadAttempt) return;
+            const pct = Math.round((report.progress || 0) * 100);
+            this.setStatus(`${label}... ${pct}%`, report.progress || 0);
+          },
+        }),
+        workerFailed,
+      ]);
+      this.engine = engine;
+      this.model = model;
+      this.setStatus(`Running ${model.label} in your browser`, null);
+      return engine;
+    } catch (err) {
+      this.loadAttempt++;
+      worker.terminate();
+      // Errors from the worker can arrive as plain strings.
+      throw err instanceof Error ? err : new Error(String(err));
+    }
   }
 
   setStatus(text, progress) {
