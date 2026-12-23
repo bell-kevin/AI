@@ -3,7 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>AI Assistant - Professional Chatbot</title>
+  <title>AI Assistant</title>
+  <meta name="description" content="A free AI assistant that runs privately in your browser." />
+  <meta name="theme-color" content="#ffffff" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
   <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
@@ -14,16 +16,16 @@
     <header class="header">
       <div class="header-content">
         <div class="logo">
-          <div class="logo-icon">
+          <div class="logo-icon" aria-hidden="true">
             <i class="fas fa-robot"></i>
           </div>
           <h1 class="logo-text">AI Assistant</h1>
         </div>
         <div class="header-actions">
-          <button class="btn-icon" id="themeToggle" title="Toggle theme">
+          <button class="btn-icon" id="themeToggle" title="Switch to dark mode" aria-label="Switch between light and dark mode">
             <i class="fas fa-moon"></i>
           </button>
-          <button class="btn-icon" id="clearChat" title="Clear conversation">
+          <button class="btn-icon" id="clearChat" title="Clear conversation" aria-label="Clear conversation">
             <i class="fas fa-trash-alt"></i>
           </button>
         </div>
@@ -36,23 +38,39 @@
         <!-- Welcome Message -->
         <div class="welcome-section" id="welcomeSection">
           <div class="welcome-content">
-            <div class="welcome-icon">
-              <i class="fas fa-comments"></i>
+            <div class="welcome-icon" aria-hidden="true">
+              <i class="fas fa-robot"></i>
             </div>
-            <h2 class="welcome-title">Welcome to AI Assistant</h2>
-            <p class="welcome-subtitle">I'm here to help you with any questions or tasks. Start a conversation below!</p>
-            <div class="suggestion-chips">
-              <button class="chip" data-message="What can you help me with?">
-                <i class="fas fa-question-circle"></i>
-                What can you help me with?
+            <h2 class="welcome-title">How can I help today?</h2>
+            <p class="welcome-subtitle">A free AI assistant that runs privately in your browser.</p>
+            <div class="suggestions">
+              <button class="suggestion" data-message="Who was Ada Lovelace?">
+                <span class="suggestion-icon" aria-hidden="true"><i class="fas fa-book-open"></i></span>
+                <span class="suggestion-text">
+                  <span class="suggestion-label">Look something up</span>
+                  <span class="suggestion-example">Who was Ada Lovelace?</span>
+                </span>
               </button>
-              <button class="chip" data-message="Tell me a fun fact">
-                <i class="fas fa-lightbulb"></i>
-                Tell me a fun fact
+              <button class="suggestion" data-message="What's the weather today?">
+                <span class="suggestion-icon" aria-hidden="true"><i class="fas fa-cloud-sun"></i></span>
+                <span class="suggestion-text">
+                  <span class="suggestion-label">Check the weather</span>
+                  <span class="suggestion-example">What's the weather today?</span>
+                </span>
               </button>
-              <button class="chip" data-message="Help me write an email">
-                <i class="fas fa-envelope"></i>
-                Help me write an email
+              <button class="suggestion" data-message="What does serendipity mean?">
+                <span class="suggestion-icon" aria-hidden="true"><i class="fas fa-spell-check"></i></span>
+                <span class="suggestion-text">
+                  <span class="suggestion-label">Define a word</span>
+                  <span class="suggestion-example">What does serendipity mean?</span>
+                </span>
+              </button>
+              <button class="suggestion" data-message="What is 18% of 64?">
+                <span class="suggestion-icon" aria-hidden="true"><i class="fas fa-calculator"></i></span>
+                <span class="suggestion-text">
+                  <span class="suggestion-label">Do quick math</span>
+                  <span class="suggestion-example">What is 18% of 64?</span>
+                </span>
               </button>
             </div>
           </div>
@@ -68,17 +86,15 @@
       <div class="input-section">
         <div class="input-container">
           <div class="input-wrapper">
-            <textarea 
-              id="messageInput" 
-              placeholder="Type your message here..." 
+            <textarea
+              id="messageInput"
+              placeholder="Message AI Assistant"
+              aria-label="Message"
               rows="1"
               maxlength="2000"
             ></textarea>
             <div class="input-actions">
-              <button class="btn-icon" id="attachBtn" title="Attach file" disabled>
-                <i class="fas fa-paperclip"></i>
-              </button>
-              <button class="btn-send" id="sendBtn" disabled>
+              <button class="btn-send" id="sendBtn" title="Send" aria-label="Send message" disabled>
                 <i class="fas fa-paper-plane"></i>
               </button>
             </div>
