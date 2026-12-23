@@ -203,11 +203,10 @@ body {
   overflow-y: auto;
 }
 
+/* display: none, not position: absolute, so the hidden welcome screen can't
+   make the page taller than the screen when the text is large. */
 .welcome-section.hidden {
-  opacity: 0;
-  pointer-events: none;
-  position: absolute;
-  visibility: hidden;
+  display: none;
 }
 
 /* margin: auto centers the content, but lets it scroll from the top
@@ -547,6 +546,9 @@ body {
 
 #messageInput::placeholder {
   color: var(--text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .input-actions {
