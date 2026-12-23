@@ -547,7 +547,7 @@ const PLAIN_WEATHER_WORDS = new RegExp(
   `\\b(whats|what|hows|how|is|it|the|weather|forecast|temperature|like|going|to|be|` +
     `today|tomorrow|now|right|currently|current|outside|here|tell|me|give|show|please|for|in|at|on|` +
     // "where I am", "near me", "in my area", "around here", "local"
-    `where|i|im|am|my|area|location|near|around|local|by|` +
+    `where|i|im|am|my|area|location|near|around|local|by|this|weekend|over|` +
     `${WEEKDAYS.slice(1, -1)})\\b`,
   'gi'
 );
@@ -561,6 +561,16 @@ export function isSimpleWeatherQuestion(question) {
     .replace(PLAIN_WEATHER_WORDS, ' ')
     .replace(/[\s?.!,'’]/g, '');
   return rest === '';
+}
+
+const dayOfWeek = (date) => new Date(`${date}T12:00`).getDay();
+
+// The forecast days for "this weekend": the coming Saturday and Sunday, or
+// just today when it's Sunday.
+function weekendDays(dates) {
+  const saturday = dates.findIndex((date) => dayOfWeek(date) === 6);
+  if (dayOfWeek(dates[0]) === 0) return [0];
+  return saturday >= 0 ? [saturday, saturday + 1].filter((i) => i < dates.length) : [];
 }
 
 // Which forecast day the question is about: 0 today, 1 tomorrow, or a weekday.
@@ -641,15 +651,24 @@ async function weatherFact(question) {
     c.weather_code in NOW_WORDS
       ? `it's ${NOW_WORDS[c.weather_code]} and ${temp}`
       : `there's ${WEATHER_CODES[c.weather_code] || 'mixed weather'} and it's ${temp}`;
+  const weekend = /\bweekend\b/i.test(question) ? weekendDays(d.time) : [];
   const asked = dayAsked(question, d.time);
-  const quick =
-    asked === 0
-      ? `Right now ${inPlace} ${nowLine}.\n\n**Today:** ${dayLine(0)}`
-      : `**${dayName(asked)} ${inPlace}:** ${dayLine(asked)}\n\nRight now ${nowLine}.`;
+  let quick;
+  if (weekend.length) {
+    quick =
+      `**This weekend ${inPlace}:**\n\n` +
+      weekend.map((i) => `- **${dayName(i)}:** ${dayLine(i)}`).join('\n') +
+      `\n\nRight now ${nowLine}.`;
+  } else {
+    quick =
+      asked === 0
+        ? `Right now ${inPlace} ${nowLine}.\n\n**Today:** ${dayLine(0)}`
+        : `**${dayName(asked)} ${inPlace}:** ${dayLine(asked)}\n\nRight now ${nowLine}.`;
+  }
 
   // Only today and the next two days go to the model, to keep its reading short.
   const shownDays = days.slice(0, 3);
-  if (asked > 2) shownDays.push(days[asked]);
+  for (const i of [asked, ...weekend]) if (i > 2 && !shownDays.includes(days[i])) shownDays.push(days[i]);
   return {
     quick: isSimpleWeatherQuestion(question) ? quick : null,
     fact:
@@ -664,6 +683,265 @@ async function weatherFact(question) {
       label: 'Open-Meteo',
       url: 'https://open-meteo.com/',
     },
+  };
+}
+
+// ---------- Sunrise and sunset ----------
+
+export function isSunQuestion(question) {
+  return /\b(sunrise|sunset|sun\s*(rise|set|come up|comes up|go down|goes down|rises|sets))\b/i.test(question);
+}
+
+const PLAIN_SUN_WORDS = new RegExp(
+  `\\b(whats|what|when|time|is|does|do|will|the|sun|sunrise|sunset|rise|set|rises|sets|come|comes|up|go|goes|down|` +
+    `today|tonight|tomorrow|this|morning|evening|and|here|where|i|im|am|my|area|near|me|local|in|at|for|on|please|` +
+    `${WEEKDAYS.slice(1, -1)})\\b`,
+  'gi'
+);
+
+function isSimpleSunQuestion(question) {
+  if (question.length > 100) return false;
+  const place = placeFromQuestion(question);
+  return (
+    (place ? question.replace(place, ' ') : question)
+      .toLowerCase()
+      .replace(/['’]/g, '')
+      .replace(PLAIN_SUN_WORDS, ' ')
+      .replace(/[\s?.!,]/g, '') === ''
+  );
+}
+
+// "2026-12-23T17:07" at the place itself -> "5:07 PM" (or "17:07").
+function clockTime(localTime) {
+  return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' }).format(
+    new Date(`${localTime}:00Z`)
+  );
+}
+
+async function sunFact(question) {
+  const place = placeFromQuestion(question);
+  const location = place ? await geocode(place) : await deviceLocation();
+  if (!location) {
+    return {
+      fact: place
+        ? `Sun times lookup: "${place}" couldn't be matched to a place. Ask the user for the city's name. Don't guess the times.`
+        : "Sun times lookup: the browser didn't share the location. Ask the user which city they mean. Don't guess the times.",
+    };
+  }
+  const data = await fetchJson(
+    'https://api.open-meteo.com/v1/forecast?timezone=auto&forecast_days=7&daily=sunrise,sunset' +
+      `&latitude=${location.latitude}&longitude=${location.longitude}`
+  );
+  if (data.error) throw new Error(data.reason || 'sun times lookup failed');
+  const d = data.daily;
+  const i = dayAsked(question, d.time);
+  const when =
+    i === 0 ? 'today' : i === 1 ? 'tomorrow' : `on ${new Date(`${d.time[i]}T12:00`).toLocaleDateString('en-US', { weekday: 'long' })}`;
+  const inPlace = location.label === 'your location' ? 'where you are' : `in ${location.label}`;
+  const rise = clockTime(d.sunrise[i]);
+  const set = clockTime(d.sunset[i]);
+  const wantsRise = /\b(sunrise|sun\s*(rise|rises|come up|comes up))\b/i.test(question);
+  const wantsSet = /\b(sunset|sun\s*(set|sets|go down|goes down))\b/i.test(question);
+  let quick;
+  if (wantsRise && !wantsSet) quick = `Sunrise ${inPlace} is at **${rise}** ${when}. Sunset is at ${set}.`;
+  else if (wantsSet && !wantsRise) quick = `Sunset ${inPlace} is at **${set}** ${when}. Sunrise is at ${rise}.`;
+  else quick = `${when[0].toUpperCase()}${when.slice(1)} ${inPlace}, sunrise is at **${rise}** and sunset is at **${set}**.`;
+  return {
+    quick: isSimpleSunQuestion(question) ? quick : null,
+    fact: `Sun times for ${location.label} from Open-Meteo, in local time: sunrise ${rise}, sunset ${set} ${when}.`,
+    source: {
+      kind: location.label === 'your location' ? 'Sun times for your location' : `Sun times for ${location.label}`,
+      label: 'Open-Meteo',
+      url: 'https://open-meteo.com/',
+    },
+  };
+}
+
+// ---------- Holidays ----------
+
+// The nth weekday (0 Sunday) of a month (0 January); n = -1 is the last one.
+function nthWeekday(year, month, weekday, n) {
+  if (n < 0) {
+    const last = new Date(year, month + 1, 0);
+    return new Date(year, month, last.getDate() - ((last.getDay() - weekday + 7) % 7));
+  }
+  const first = new Date(year, month, 1);
+  return new Date(year, month, 1 + ((weekday - first.getDay() + 7) % 7) + (n - 1) * 7);
+}
+
+// Easter Sunday (Western churches), by the anonymous Gregorian method.
+function easter(year) {
+  const a = year % 19;
+  const b = Math.floor(year / 100);
+  const c = year % 100;
+  const d = Math.floor(b / 4);
+  const e = b % 4;
+  const f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4);
+  const k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31);
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  return new Date(year, month - 1, day);
+}
+
+const ORDINALS = ['', 'first', 'second', 'third', 'fourth'];
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const fixed = (month, day) => ({ date: (year) => new Date(year, month, day), rule: `${MONTH_NAMES[month]} ${day}` });
+const nth = (month, weekday, n) => ({
+  date: (year) => nthWeekday(year, month, weekday, n),
+  rule: `${n < 0 ? 'last' : ORDINALS[n]} ${DAY_NAMES[weekday]} of ${MONTH_NAMES[month]}`,
+});
+
+// US holidays and widely kept days. Longer names first, so "Christmas Eve"
+// isn't read as Christmas.
+const HOLIDAYS = [
+  { name: "New Year's Eve", match: /new\s*years?\s*eve/, ...fixed(11, 31) },
+  { name: "New Year's Day", match: /new\s*years?(\s*day)?/, ...fixed(0, 1) },
+  { name: 'Martin Luther King Jr. Day', match: /(martin luther king|mlk)(\s*jr\.?)?(\s*day)?/, ...nth(0, 1, 3) },
+  { name: "Valentine's Day", match: /valentines?(\s*day)?/, ...fixed(1, 14) },
+  { name: "Presidents' Day", match: /presidents?\s*day/, ...nth(1, 1, 3) },
+  { name: "St. Patrick's Day", match: /(st\.?|saint)\s*patricks?(\s*day)?/, ...fixed(2, 17) },
+  { name: 'Good Friday', match: /good\s*friday/, date: (y) => new Date(y, easter(y).getMonth(), easter(y).getDate() - 2), rule: 'the Friday before Easter' },
+  { name: 'Easter', match: /easter(\s*sunday)?/, date: easter, rule: 'the first Sunday after the first full moon on or after March 21' },
+  { name: "Mother's Day", match: /mothers?\s*day/, ...nth(4, 0, 2) },
+  { name: 'Memorial Day', match: /memorial\s*day/, ...nth(4, 1, -1) },
+  { name: "Father's Day", match: /fathers?\s*day/, ...nth(5, 0, 3) },
+  { name: 'Juneteenth', match: /juneteenth/, ...fixed(5, 19) },
+  { name: 'Independence Day', match: /independence\s*day|(fourth|4th)\s*of\s*july/, ...fixed(6, 4) },
+  { name: 'Pioneer Day', match: /pioneer\s*day/, ...fixed(6, 24) },
+  { name: 'Labor Day', match: /labou?r\s*day/, ...nth(8, 1, 1) },
+  { name: "Columbus Day and Indigenous Peoples' Day", match: /columbus\s*day|indigenous\s*peoples?\s*day/, ...nth(9, 1, 2) },
+  { name: 'Halloween', match: /halloween/, ...fixed(9, 31) },
+  { name: 'Veterans Day', match: /veterans?\s*day/, ...fixed(10, 11) },
+  { name: 'Thanksgiving', match: /thanksgiving(\s*day)?/, ...nth(10, 4, 4) },
+  { name: 'Christmas Eve', match: /christmas\s*eve|xmas\s*eve/, ...fixed(11, 24) },
+  { name: 'Christmas', match: /christmas(\s*day)?|xmas/, ...fixed(11, 25) },
+];
+
+const PLAIN_HOLIDAY_WORDS =
+  /\b(when|whens|is|was|what|whats|day|date|does|do|fall|falls|land|lands|on|this|next|last|year|years|the|how|many|days|until|till|til|left|to|before|it|in|for|of|and|away|far|us|please|tell|me|20\d\d)\b/gi;
+
+export function holidayAnswer(question, now = new Date()) {
+  const q = question.toLowerCase().replace(/['’]/g, '');
+  const holiday = HOLIDAYS.find((h) => new RegExp(`\\b(?:${h.match.source})\\b`).test(q));
+  if (!holiday) return null;
+  // Only "when is it" questions; "What do people eat at Thanksgiving?" goes on.
+  if (!/\b(when|whens|what day|what date|which day|how many days|how long|how far|days until|days till|days left)\b/.test(q)) return null;
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const named = q.match(/\b(20\d\d)\b/);
+  let year = named ? Number(named[1]) : today.getFullYear();
+  if (!named && /\bnext year\b/.test(q)) year += 1;
+  if (!named && /\blast year\b/.test(q)) year -= 1;
+  let date = holiday.date(year);
+  if (!named && !/\b(next|last) year\b/.test(q) && date < today) {
+    year += 1;
+    date = holiday.date(year);
+  }
+  const days = Math.round((date - today) / 86400000);
+  const shown = date.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+  let text;
+  if (days === 0) text = `${holiday.name} is today, ${shown}.`;
+  else if (days < 0) text = `${holiday.name} was on **${shown}**.`;
+  else text = `${holiday.name} is on **${shown}**, ${days === 1 ? 'tomorrow' : `${days} days from now`}.`;
+  const rest = q
+    .replace(new RegExp(holiday.match.source, 'g'), ' ')
+    .replace(PLAIN_HOLIDAY_WORDS, ' ')
+    .replace(/[\s?.!,]/g, '');
+  return {
+    quick: rest === '' && question.length <= 80 ? text : null,
+    fact: `Holiday: ${text.replace(/\*\*/g, '')} It falls on ${holiday.rule}.`,
+    calculation: `${holiday.name} ${year} = ${holiday.rule}`,
+  };
+}
+
+// ---------- Currency ----------
+
+// Names people use for each currency, longest first when matched. Rates come
+// from Frankfurter, a free service that republishes the European Central
+// Bank's daily reference rates; these are the currencies it covers.
+const CURRENCY_NAMES = {
+  USD: ['us dollars?', 'u\\.s\\. dollars?', 'american dollars?', 'dollars?', 'bucks', 'usd', '\\$'],
+  EUR: ['euros?', 'eur', '€'],
+  GBP: ['british pounds?', 'pounds? sterling', 'pounds?', 'quid', 'gbp', '£'],
+  JPY: ['japanese yen', 'yen', 'jpy', '¥'],
+  CAD: ['canadian dollars?', 'cad'],
+  AUD: ['australian dollars?', 'aud'],
+  NZD: ['new zealand dollars?', 'nzd'],
+  HKD: ['hong kong dollars?', 'hkd'],
+  SGD: ['singapore dollars?', 'sgd'],
+  MXN: ['mexican pesos?', 'pesos?', 'mxn'],
+  PHP: ['philippine pesos?', 'php'],
+  CNY: ['chinese yuan', 'yuan', 'renminbi', 'rmb', 'cny'],
+  INR: ['indian rupees?', 'rupees?', 'inr'],
+  IDR: ['indonesian rupiah', 'rupiah', 'idr'],
+  CHF: ['swiss francs?', 'francs?', 'chf'],
+  KRW: ['south korean won', 'korean won', 'krw'],
+  BRL: ['brazilian reais', 'brazilian real', 'reais', 'brl'],
+  SEK: ['swedish kronor', 'swedish krona', 'sek'],
+  NOK: ['norwegian kroner', 'norwegian krone', 'nok'],
+  DKK: ['danish kroner', 'danish krone', 'dkk'],
+  ISK: ['icelandic kronur', 'icelandic krona', 'isk'],
+  PLN: ['polish zloty', 'zloty', 'pln'],
+  CZK: ['czech koruna', 'czk'],
+  HUF: ['hungarian forint', 'forint', 'huf'],
+  RON: ['romanian leu', 'ron'],
+  BGN: ['bulgarian lev', 'bgn'],
+  TRY: ['turkish lira', 'lira', 'try'],
+  ILS: ['israeli shekels?', 'shekels?', 'ils'],
+  ZAR: ['south african rand', 'rand', 'zar'],
+  THB: ['thai baht', 'baht', 'thb'],
+  MYR: ['malaysian ringgit', 'ringgit', 'myr'],
+};
+const CURRENCY_PATTERN = Object.entries(CURRENCY_NAMES)
+  .flatMap(([code, names]) => names.map((name) => ({ code, name })))
+  .sort((a, b) => b.name.length - a.name.length);
+const CURRENCY_REGEX = new RegExp(
+  CURRENCY_PATTERN.map(({ name }) => (/^\\/.test(name) || /^[^a-z]/.test(name) ? `(${name})` : `\\b(${name})\\b`)).join('|'),
+  'gi'
+);
+
+// "Convert 100 dollars to euros" -> { amount: 100, from: 'USD', to: 'EUR' }
+export function currencyQuestion(question) {
+  if (!/\b(to|in|into|as|convert|worth|exchange|rate)\b/i.test(question)) return null;
+  const found = [];
+  for (const match of question.matchAll(CURRENCY_REGEX)) {
+    const index = match.slice(1).findIndex(Boolean);
+    const { code } = CURRENCY_PATTERN[index];
+    // "try" is also a word; only count it in capitals, as the code.
+    if (code === 'TRY' && match[0] === 'try') continue;
+    if (!found.includes(code)) found.push(code);
+  }
+  if (found.length !== 2) return null;
+  const number = question.match(/(\d[\d,]*(?:\.\d+)?)\s*(k|thousand|million)?\b/i);
+  let amount = number ? Number(number[1].replace(/,/g, '')) : 1;
+  if (number && number[2]) amount *= /m/i.test(number[2]) ? 1e6 : 1e3;
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  return { amount, from: found[0], to: found[1] };
+}
+
+function money(value, code) {
+  return new Intl.NumberFormat('en-US', { style: 'currency', currency: code }).format(value);
+}
+
+async function currencyFact(question, asked) {
+  const { amount, from, to } = asked;
+  const data = await fetchJson(`https://api.frankfurter.dev/v1/latest?base=${from}&symbols=${to}`);
+  const rate = data && data.rates && data.rates[to];
+  if (!rate) throw new Error('no exchange rate');
+  const result = amount * rate;
+  const day = new Date(`${data.date}T12:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  const line = `${money(amount, from)} is **${money(result, to)}**.`;
+  const plain = question.length <= 80 && !/\b(why|should|will|history|trend|forecast|predict|best|cheapest|fee|fees|bank)\b/i.test(question);
+  return {
+    quick: plain ? `${line}\n\nThat's at the European Central Bank's rate from ${day}: 1 ${from} = ${rate} ${to}.` : null,
+    fact: `Exchange rate from the European Central Bank (${data.date}): 1 ${from} = ${rate} ${to}, so ${money(amount, from)} = ${money(result, to)}. Banks and card companies usually charge a little more.`,
+    calculation: `${money(amount, from)} × ${rate} = ${money(result, to)}`,
+    source: { kind: 'Exchange rate', label: 'Frankfurter (European Central Bank)', url: 'https://frankfurter.dev/' },
   };
 }
 
@@ -884,6 +1162,12 @@ export async function lookUp(question) {
   // waiting for the model.
   let quickAnswer = null;
 
+  // Holiday dates are worked out here, from each holiday's rule.
+  const holiday = holidayAnswer(question);
+  if (holiday) {
+    return { facts: [dateFact(), holiday.fact], sources: [], calculation: holiday.calculation, quickAnswer: holiday.quick };
+  }
+
   // Date and time questions are answered from the device's clock.
   const clock = dateTimeAnswer(question);
   if (clock) {
@@ -903,6 +1187,22 @@ export async function lookUp(question) {
       calculation: line,
       quickAnswer: `**${roundNice(result)} ${to}**`,
     };
+  }
+
+  const currency = currencyQuestion(question);
+  if (currency) {
+    try {
+      const found = await currencyFact(question, currency);
+      return { facts: [found.fact], sources: [found.source], calculation: found.calculation, quickAnswer: found.quick };
+    } catch (err) {
+      console.warn('Exchange rate lookup failed', err);
+      return {
+        facts: ["Exchange rate lookup: the rate couldn't be loaded right now. Tell the user you can't get today's rate. Don't guess it."],
+        sources: [],
+        calculation: null,
+        quickAnswer: null,
+      };
+    }
   }
 
   const math = mathFact(question);
@@ -931,6 +1231,13 @@ export async function lookUp(question) {
   const word = wordFromQuestion(question);
   if (word) {
     jobs.push(dictionaryFact(word));
+  } else if (isSunQuestion(question)) {
+    jobs.push(
+      sunFact(question).catch((err) => {
+        console.warn('Sun times lookup failed', err);
+        return { fact: "Sun times lookup: the times couldn't be loaded right now. Tell the user. Don't guess them." };
+      })
+    );
   } else if (isWeatherQuestion(question)) {
     // Without this, a failed lookup would leave the model to guess the weather.
     jobs.push(

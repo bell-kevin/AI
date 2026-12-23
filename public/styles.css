@@ -1080,3 +1080,27 @@ body {
   background: none;
   padding: 0;
 }
+
+/* Questions offered while the model downloads */
+.wait-tips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  margin-top: 0.5rem;
+}
+
+.wait-tip {
+  padding: 0.375rem 0.625rem;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 0.875rem;
+  cursor: pointer;
+  transition: var(--transition);
+}
+
+.wait-tip:hover {
+  border-color: var(--primary-color);
+}
