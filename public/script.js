@@ -15,7 +15,7 @@ const SYSTEM_PROMPT =
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
 // Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-23l';
+const ASSET_VERSION = '2026-12-23m';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
@@ -84,7 +84,12 @@ function modelBaseUrl(webllm, model) {
 }
 
 // Download one file, resuming with a Range request after a dropped connection.
-async function downloadFile(url, expectedSize, onBytes, signal) {
+// A connection that sends nothing for this long is treated as dropped. On a
+// phone a download can hang without any error, for example after the screen
+// turns off, and it would otherwise wait forever.
+const STALL_MS = 30000;
+
+async function downloadFile(url, expectedSize, onBytes, signal, onRetry = () => {}) {
   let parts = [];
   let pending = [];
   let pendingBytes = 0;
@@ -105,10 +110,21 @@ async function downloadFile(url, expectedSize, onBytes, signal) {
 
   for (;;) {
     let response;
+    // Each try has its own cancel switch, flipped when the whole download is
+    // cancelled or when no bytes arrive for STALL_MS.
+    const attempt = new AbortController();
+    const cancelAttempt = () => attempt.abort();
+    if (signal) signal.addEventListener('abort', cancelAttempt, { once: true });
+    let stallTimer = setTimeout(cancelAttempt, STALL_MS);
+    const stillMoving = () => {
+      clearTimeout(stallTimer);
+      stallTimer = setTimeout(cancelAttempt, STALL_MS);
+    };
     try {
-      const options = { signal };
+      const options = { signal: attempt.signal };
       if (received) options.headers = { Range: `bytes=${received}-` };
       response = await fetch(url, options);
+      stillMoving();
       if (received && response.status === 200) {
         // The server sent the whole file instead of the rest of it.
         restart();
@@ -119,6 +135,7 @@ async function downloadFile(url, expectedSize, onBytes, signal) {
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
+        stillMoving();
         pending.push(value);
         pendingBytes += value.length;
         received += value.length;
@@ -156,8 +173,12 @@ async function downloadFile(url, expectedSize, onBytes, signal) {
           ? err
           : new DownloadError(`${errorText(err) || 'connection lost'} (${where})`);
       }
+      onRetry();
       await sleep(Math.min(1000 * 2 ** (failuresInARow - 1), 15000));
       if (signal && signal.aborted) throw new DownloadError('Download cancelled');
+    } finally {
+      clearTimeout(stallTimer);
+      if (signal) signal.removeEventListener('abort', cancelAttempt);
     }
   }
 }
@@ -207,7 +228,8 @@ async function prefetchModel(webllm, model, onProgress) {
             done += bytes;
             onProgress(done, total);
           },
-          controller.signal
+          controller.signal,
+          () => onProgress(done, total, true)
         );
         if (controller.signal.aborted) return;
         await cache.put(
@@ -952,13 +974,17 @@ class ChatBot {
     let haveWeights = cached;
     if (!cached && cacheBackend === 'cache') {
       try {
-        await prefetchModel(webllm, model, (done, total) => {
+        await prefetchModel(webllm, model, (done, total, retrying) => {
           if (attempt !== this.loadAttempt) return;
           const report = {
             text: `${Math.round(done / 1048576)}MB fetched. ${Math.min(100, Math.floor((done * 100) / total))}% completed`,
           };
           const update = describeProgress(report, model, false);
-          this.setStatus(update.text, update.progress);
+          // Say so when the connection dropped, so a pause doesn't look stuck.
+          const text = retrying
+            ? `Connection dropped at ${Math.round(done / 1048576)} MB, picking up where it left off...`
+            : update.text;
+          this.setStatus(text, update.progress);
         });
       } catch (err) {
         this.loadAttempt++;
