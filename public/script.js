@@ -16,7 +16,7 @@ const SYSTEM_PROMPT =
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
 // Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-23x';
+const ASSET_VERSION = '2026-12-23y';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
@@ -759,21 +759,66 @@ function browserHint() {
 }
 
 // Questions offered while the model downloads or loads; each has an instant
-// answer. The first four come first, and later suggestions skip any already asked.
-const WAIT_TIPS = [
+// answer. The first four come first, then the groups below take turns, with
+// famous Americans every third question.
+const FIRST_TIPS = [
   "What's the weather this weekend?",
   'When is sunset today?',
   'Convert 100 dollars to euros',
   'When is Thanksgiving?',
-  'Who was Marie Curie?',
-  'What does ephemeral mean?',
-  'How many miles is 10 km?',
-  'What is 15% of 80?',
-  'When is Easter?',
-  'Who was Abraham Lincoln?',
-  'Convert 70 degrees Fahrenheit to Celsius',
-  'What does serendipity mean?',
 ];
+const FAMOUS_AMERICANS = [
+  'George Washington', 'Benjamin Franklin', 'Abraham Lincoln', 'Thomas Jefferson',
+  'Harriet Tubman', 'Thomas Edison', 'Martin Luther King Jr.', 'Amelia Earhart',
+  'Theodore Roosevelt', 'Rosa Parks', 'Frederick Douglass', 'Neil Armstrong',
+  'Mark Twain', 'Susan B. Anthony', 'John F. Kennedy', 'Alexander Hamilton',
+  'Sacagawea', 'Franklin D. Roosevelt', 'Helen Keller', 'Paul Revere',
+  'Jackie Robinson', 'George Washington Carver', 'Clara Barton', 'Eleanor Roosevelt',
+  'Ulysses S. Grant', 'Walt Disney', 'Babe Ruth', 'Sally Ride',
+  'John Adams', 'Louis Armstrong',
+].map((name) => `Who was ${name}?`);
+const OTHER_TIPS = [
+  [
+    'When is Easter?', "When is Mother's Day?", 'When is the Fourth of July?', 'When is Memorial Day?',
+    'When is Halloween?', 'When is Labor Day?', "When is Valentine's Day?", 'When is Pioneer Day?',
+    "When is Father's Day?", 'When is Veterans Day?', 'When is Martin Luther King Jr. Day?', 'When is Juneteenth?',
+  ],
+  [
+    'What does ephemeral mean?', 'What does serendipity mean?', 'What does ubiquitous mean?',
+    'What does quixotic mean?', 'What does resilient mean?', 'What does eloquent mean?',
+    'What does petrichor mean?', 'What does melancholy mean?', 'What does gregarious mean?',
+    'What does nostalgia mean?', 'What does tenacious mean?', 'What does whimsical mean?',
+  ],
+  [
+    'How many miles is 10 km?', 'What is 15% of 80?', 'Convert 70 degrees Fahrenheit to Celsius',
+    'How many kilograms is 150 pounds?', 'What is the square root of 144?', 'How many liters is a gallon?',
+    'What is 20% of 45?', 'How many centimeters is 6 feet?', 'What is 12 times 15?',
+    'How many cups in a liter?', 'Convert 30 Celsius to Fahrenheit', 'How many feet is 100 meters?',
+  ],
+  [
+    'Convert 50 euros to dollars', "What's the weather today?", 'When is sunrise tomorrow?',
+    'Convert 20 pounds to dollars', "What's the weather tomorrow?", 'What is the date today?',
+    'Convert 100 dollars to Canadian dollars', 'When is sunset tomorrow?', 'Convert 100 dollars to yen',
+    'What time is it?', 'Convert 100 dollars to Mexican pesos', 'Who was Marie Curie?',
+  ],
+];
+function buildTips() {
+  const tips = [...FIRST_TIPS];
+  const people = [...FAMOUS_AMERICANS];
+  const groups = OTHER_TIPS.map((group) => [...group]);
+  let nextGroup = 0;
+  for (let turn = 0; people.length || groups.some((group) => group.length); turn++) {
+    const others = groups.filter((group) => group.length);
+    if ((turn % 3 === 0 && people.length) || !others.length) {
+      tips.push(people.shift());
+    } else {
+      const group = others[nextGroup++ % others.length];
+      tips.push(group.shift());
+    }
+  }
+  return [...new Set(tips)];
+}
+const WAIT_TIPS = buildTips();
 
 // "about 3 min left" from the download speed over the last 20 seconds.
 function timeLeft(samples, done, total) {
@@ -1392,6 +1437,7 @@ class ChatBot {
       ]);
       this.engine = engine;
       this.model = model;
+      this.clearMoreTips();
       this.worker = worker;
       this.cacheBackend = cacheBackend;
       this.setStatus(
@@ -1490,6 +1536,7 @@ class ChatBot {
     this.engine = engine;
     this.model = model;
     this.wllama = wllama;
+    this.clearMoreTips();
     this.setStatus(`${SLOW_MODE_NOTE}, so ${model.label} runs on the processor and answers take a minute or so`, null);
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     return engine;
@@ -1676,12 +1723,25 @@ class ChatBot {
     if (!this.engine) this.suggestMore(bubble);
   }
 
-  // Instant questions not yet asked in this conversation, up to count.
+  // Instant questions to offer, up to count: ones not asked yet in this
+  // conversation, and among those, ones not offered yet before ones already
+  // offered, so each row brings new questions.
   unaskedTips(count) {
     const asked = new Set(
       this.transcript.filter((entry) => entry.sender === 'user').map((entry) => String(entry.text).trim().toLowerCase())
     );
-    return WAIT_TIPS.filter((question) => !asked.has(question.toLowerCase())).slice(0, count);
+    if (!this.offeredTips) this.offeredTips = new Set();
+    const unasked = WAIT_TIPS.filter((question) => !asked.has(question.toLowerCase()));
+    const fresh = unasked.filter((question) => !this.offeredTips.has(question));
+    const picked = [...fresh, ...unasked.filter((question) => this.offeredTips.has(question))].slice(0, count);
+    picked.forEach((question) => this.offeredTips.add(question));
+    return picked;
+  }
+
+  // Take the rows of instant questions away, once the model is ready or when
+  // a new row replaces them.
+  clearMoreTips() {
+    this.messages.querySelectorAll('.more-tips').forEach((row) => row.remove());
   }
 
   tipButtons(questions) {
@@ -1706,9 +1766,9 @@ class ChatBot {
   // A row of instant questions under an instant answer. Only the newest row
   // stays, so the conversation doesn't fill up with them.
   suggestMore(bubble) {
+    this.clearMoreTips();
     const questions = this.unaskedTips(3);
     if (!questions.length) return;
-    this.messages.querySelectorAll('.more-tips').forEach((row) => row.remove());
     const row = document.createElement('div');
     row.className = 'more-tips';
     const label = document.createElement('div');
