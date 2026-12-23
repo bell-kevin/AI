@@ -22,6 +22,9 @@
           <h1 class="logo-text">AI Assistant</h1>
         </div>
         <div class="header-actions">
+          <button class="btn-icon" id="storageBtn" title="Downloaded models" aria-label="Downloaded models" aria-expanded="false" aria-controls="storagePanel">
+            <i class="fas fa-hard-drive"></i>
+          </button>
           <button class="btn-icon" id="themeToggle" title="Switch to dark mode" aria-label="Switch between light and dark mode">
             <i class="fas fa-moon"></i>
           </button>
@@ -31,6 +34,17 @@
         </div>
       </div>
     </header>
+
+    <!-- Downloaded models -->
+    <div class="storage-panel" id="storagePanel" role="dialog" aria-labelledby="storageTitle" hidden>
+      <h2 class="storage-title" id="storageTitle">Downloaded AI models</h2>
+      <div class="storage-summary" id="storageSummary"></div>
+      <p class="storage-note">Only the model in use is kept. Older models and extra copies are removed automatically.</p>
+      <div class="storage-actions">
+        <button class="storage-btn" id="storageCloseBtn">Close</button>
+        <button class="storage-btn danger" id="storageClearBtn">Clear downloaded models</button>
+      </div>
+    </div>
 
     <!-- Main Content -->
     <main class="main-content">
