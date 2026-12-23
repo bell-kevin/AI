@@ -6,7 +6,7 @@ https://zesty-medovik-fa5b5c.netlify.app/
 
 # Beginner-Friendly Guide
 
-Welcome to this simple AI chatbot project! This repository contains a small web application that lets you talk to OpenAI's models. The goal of this guide is to help absolute beginners set up the project and understand how it works.
+Welcome to this simple AI chatbot project! This repository contains a small web application that lets you talk to a free AI model through Groq's API. The goal of this guide is to help absolute beginners set up the project and understand how it works.
 
 ## Table of Contents
 1. [Overview](#overview)
@@ -21,7 +21,7 @@ Welcome to this simple AI chatbot project! This repository contains a small web 
 10. [License](#license)
 
 ## Overview
-This project is a minimal web-based chatbot built with **Node.js** and **Express**. It serves a small web page (located in `public/index.html`) where you can type messages. The server forwards those messages to OpenAI and returns the responses. It uses OpenAI's `gpt-6-luna` model by default; set an `OPENAI_MODEL` environment variable to use a different one.
+This project is a minimal web-based chatbot built with **Node.js** and **Express**. It serves a small web page (located in `public/index.html`) where you can type messages. The server forwards those messages to Groq and returns the responses. It uses the `openai/gpt-oss-120b` model on Groq's free plan by default; set a `GROQ_MODEL` environment variable to use a different one.
 
 Even if you've never built a web application before, you can use this guide to run the project on your own computer.
 
@@ -72,26 +72,26 @@ then Git isn't installed (or isn't on your PATH). To fix this:
    This command downloads the packages listed in `package.json` (mainly `express` and `openai`).
 
 ## Setting the API Key
-The server expects an environment variable named `OPENAI_API_KEY`. This is a secret key that lets your server talk to OpenAI's API. **Never share this key publicly or commit it to source control.**
+The server expects an environment variable named `GROQ_API_KEY`. This is a secret key that lets your server talk to Groq's API. You can make one for free at [console.groq.com/keys](https://console.groq.com/keys). **Never share this key publicly or commit it to source control.**
 
 1. Create a file named `.env` in the project root (next to `server.js`).
-2. Add the following line, replacing `YOUR_OPENAI_API_KEY` with your actual key:
+2. Add the following line, replacing `YOUR_GROQ_API_KEY` with your actual key:
    ```env
-   OPENAI_API_KEY=YOUR_OPENAI_API_KEY
+   GROQ_API_KEY=YOUR_GROQ_API_KEY
    ```
 3. Save the file. When you run the server, it will read the key from this file.
 
-If you don't want to use a `.env` file, you can also set `OPENAI_API_KEY` directly in your terminal before starting the server:
+If you don't want to use a `.env` file, you can also set `GROQ_API_KEY` directly in your terminal before starting the server:
 ```bash
-export OPENAI_API_KEY=YOUR_OPENAI_API_KEY   # on macOS/Linux
-set OPENAI_API_KEY=YOUR_OPENAI_API_KEY      # on Windows CMD
-$env:OPENAI_API_KEY="YOUR_OPENAI_API_KEY"   # on Windows PowerShell
+export GROQ_API_KEY=YOUR_GROQ_API_KEY   # on macOS/Linux
+set GROQ_API_KEY=YOUR_GROQ_API_KEY      # on Windows CMD
+$env:GROQ_API_KEY="YOUR_GROQ_API_KEY"   # on Windows PowerShell
 ```
 
 If you're using PowerShell, you can confirm that the variable is set by running:
 
 ```PowerShell
-echo $env:OPENAI_API_KEY
+echo $env:GROQ_API_KEY
 ```
 
 ## Email Notifications
@@ -127,7 +127,7 @@ If you want the chatbot to stay online after closing your terminal, you can run 
    WorkingDirectory=/path/to/kevinBellai
    ExecStart=/usr/bin/node /path/to/kevinBellai/server.js
    Restart=always
-   Environment=OPENAI_API_KEY=YOUR_OPENAI_API_KEY
+   Environment=GROQ_API_KEY=YOUR_GROQ_API_KEY
 
    [Install]
    WantedBy=multi-user.target
@@ -149,16 +149,16 @@ If you want the chatbot to stay online after closing your terminal, you can run 
 
 If something goes wrong, check the terminal where you started the server for error messages.
 
-### If `OPENAI_API_KEY` is missing
+### If `GROQ_API_KEY` is missing
 If you run `node server.js` and see an error like:
 ```bash
-OpenAIError: The OPENAI_API_KEY environment variable is missing or empty
+❌ ERROR: GROQ_API_KEY environment variable is missing!
 ```
 it means Node can't find your API key. Create a `.env` file with:
 ```env
-OPENAI_API_KEY=YOUR_OPENAI_API_KEY
+GROQ_API_KEY=YOUR_GROQ_API_KEY
 ```
-or set the variable directly in your terminal, then restart the server. On Windows PowerShell, you can verify the variable with `echo $env:OPENAI_API_KEY` and set it using `$env:OPENAI_API_KEY="YOUR_OPENAI_API_KEY"`.
+or set the variable directly in your terminal, then restart the server. On Windows PowerShell, you can verify the variable with `echo $env:GROQ_API_KEY` and set it using `$env:GROQ_API_KEY="YOUR_GROQ_API_KEY"`.
 
 ### Example PowerShell Session
 Below is an example PowerShell transcript showing the environment variable being
@@ -223,6 +223,13 @@ Wait for the quota to reset: If you're on a limited plan, your quota may reset a
 
 Once your quota issue is resolved, you should be able to run your server again without hitting this error.
 
+## How kevinbell.fyi is hosted
+
+- **The page** (`public/`) is published to **GitHub Pages** by `.github/workflows/pages.yml` whenever `public/` changes on `main`.
+- **The chat function** (`netlify/functions/chat.js`) runs on **Netlify's free plan**. A Pages site can't keep a secret, so the Groq key lives only in Netlify, in an environment variable named `GROQ_API_KEY`. The page calls the function at `https://zesty-medovik-fa5b5c.netlify.app/.netlify/functions/chat`.
+- The function only answers pages from `https://kevinbell.fyi`, `https://www.kevinbell.fyi`, `https://bell-kevin.github.io` and this Netlify site. Add more with an `ALLOWED_ORIGINS` environment variable (comma separated).
+- Groq's free plan allows about 100 messages a day for `openai/gpt-oss-120b`. When the limit is reached, the page says so.
+
 ## Deploying to Netlify
 
 You can host the contents of the `public/` folder on Netlify. The Express server (`server.js`) isn't deployable on Netlify without some extra steps because Netlify doesn't run long-lived Node servers. The static files are simple to deploy, but for the `/chat` endpoint you'll need to convert the logic into a **Netlify Function**. This repository now includes a function at `netlify/functions/chat.js` and a `netlify.toml` configuration so the backend can run on Netlify.
@@ -261,7 +268,7 @@ If you get a "no such file or directory" error, make sure you're running the com
 kevinBellai/
 ├── public/
 │   └── index.html   # Web page for the chat interface
-├── server.js        # Express server that talks to OpenAI
+├── server.js        # Express server that talks to Groq (for running locally)
 ├── package.json     # Project metadata and dependencies
 └── README.md        # This guide
 ```
@@ -270,7 +277,7 @@ Feel free to explore these files. `server.js` is a good starting point if you wa
 ## Where to Learn More
 - [Node.js documentation](https://nodejs.org/en/docs/)
 - [Express documentation](https://expressjs.com/)
-- [OpenAI API reference](https://platform.openai.com/docs/api-reference)
+- [Groq API documentation](https://console.groq.com/docs)
 
 These resources can help you deepen your understanding as you become more comfortable with coding.
 
