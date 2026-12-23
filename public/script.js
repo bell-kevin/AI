@@ -6,9 +6,15 @@ const MODELS = {
   large: { id: 'Qwen3.5-2B-q4f16_1-MLC', label: 'Qwen3.5 2B', size: 'about 1 GB' },
   small: { id: 'Qwen3.5-0.8B-q4f16_1-MLC', label: 'Qwen3.5 0.8B', size: 'about 450 MB' },
 };
+// Small models copy names from the prompt, so keep it short and say plainly
+// what the assistant is.
 const SYSTEM_PROMPT =
-  'You are a friendly, helpful assistant on Kevin Bell\'s website. ' +
-  'Answer clearly and keep replies short unless the user asks for detail.';
+  'You are AI Assistant, a helpful AI chatbot. You are an AI, not a person. ' +
+  'Answer the question accurately and clearly in plain English. ' +
+  'Keep replies short unless the user asks for detail. If you are not sure, say so.';
+// The model files default to temperature 1.0 and top_p 1.0, which makes a
+// small model ramble. Lower values keep its answers on track.
+const SAMPLING = { temperature: 0.4, top_p: 0.8, repetition_penalty: 1.05 };
 // Both models have a 4096-token window. Keep the conversation well under it
 // (roughly 3 characters per token), leaving room for the reply.
 const HISTORY_CHAR_BUDGET = 7500;
@@ -46,6 +52,80 @@ function describeProgress(report, model, cached) {
     return { text: `Starting ${model.label}...`, progress: 1 };
   }
   return { text: cached ? `Loading ${model.label}...` : `Starting download of ${model.label} (${model.size})...`, progress: -1 };
+}
+
+// Turn the small set of Markdown that chat models use (bold, italics, code,
+// lists, headings, paragraphs) into HTML. Everything is escaped first, so the
+// model's text can't add its own HTML to the page.
+function escapeHtml(text) {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function renderInline(text) {
+  // Odd pieces are inside backticks: show them as code, untouched.
+  return text
+    .split('`')
+    .map((piece, index) => {
+      if (index % 2 === 1) return `<code>${piece}</code>`;
+      return piece
+        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+        .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>');
+    })
+    .join('');
+}
+
+function renderMarkdown(markdown) {
+  const parts = escapeHtml(markdown).split(/```/);
+  let html = '';
+  parts.forEach((part, index) => {
+    if (index % 2 === 1) {
+      // Inside a code fence: drop the language name on the first line.
+      html += `<pre><code>${part.replace(/^[\w+-]*\n/, '')}</code></pre>`;
+      return;
+    }
+    let list = null;
+    let paragraph = [];
+    const flushParagraph = () => {
+      if (paragraph.length) html += `<p>${paragraph.map(renderInline).join('<br>')}</p>`;
+      paragraph = [];
+    };
+    const closeList = () => {
+      if (list) html += `</${list}>`;
+      list = null;
+    };
+    part.split('\n').forEach((line) => {
+      const bullet = line.match(/^\s*[-*•]\s+(.*)$/);
+      const numbered = line.match(/^\s*(\d+)[.)]\s+(.*)$/);
+      const heading = line.match(/^\s*#{1,6}\s+(.*)$/);
+      if (bullet || numbered) {
+        flushParagraph();
+        const type = bullet ? 'ul' : 'ol';
+        if (list !== type) {
+          closeList();
+          html += `<${type}>`;
+          list = type;
+        }
+        // Keep the model's own numbers, so steps split by blank lines
+        // don't all show as 1.
+        html += bullet
+          ? `<li>${renderInline(bullet[1])}</li>`
+          : `<li value="${numbered[1]}">${renderInline(numbered[2])}</li>`;
+      } else if (heading) {
+        flushParagraph();
+        closeList();
+        html += `<p><strong>${renderInline(heading[1])}</strong></p>`;
+      } else if (!line.trim()) {
+        flushParagraph();
+        closeList();
+      } else {
+        closeList();
+        paragraph.push(line);
+      }
+    });
+    flushParagraph();
+    closeList();
+  });
+  return html;
 }
 
 function isStorageError(err) {
@@ -213,22 +293,34 @@ class ChatBot {
       const stream = await engine.chat.completions.create({
         messages,
         stream: true,
-        max_tokens: 768,
+        max_tokens: 1024,
+        ...SAMPLING,
         extra_body: { enable_thinking: false },
       });
 
-      this.hideTypingIndicator();
-      this.isTyping = true;
-      this.handleInputChange();
-      const bubble = this.addMessage('', 'bot');
+      // Keep the "thinking" dots up until the first words of the answer
+      // arrive, since reading the question can take a few seconds on a phone.
+      let bubble = null;
       let raw = '';
       for await (const chunk of stream) {
         raw += (chunk.choices[0] && chunk.choices[0].delta.content) || '';
-        bubble.textContent = this.cleanReply(raw);
+        const visible = this.cleanReply(raw);
+        if (!visible) continue;
+        if (!bubble) {
+          this.hideTypingIndicator();
+          this.isTyping = true;
+          this.handleInputChange();
+          bubble = this.addMessage('', 'bot');
+        }
+        bubble.innerHTML = renderMarkdown(visible);
         this.scrollToBottom();
       }
-      const reply = this.cleanReply(raw) || 'Sorry, I could not come up with an answer.';
-      bubble.textContent = reply;
+      if (!bubble) {
+        this.hideTypingIndicator();
+        bubble = this.addMessage('', 'bot');
+      }
+      const reply = this.cleanReply(raw) || 'Sorry, I could not come up with an answer. Please try asking another way.';
+      bubble.innerHTML = renderMarkdown(reply);
       this.chatHistory.push({ role: 'user', content: message }, { role: 'assistant', content: reply });
       this.isTyping = false;
       this.handleInputChange();
