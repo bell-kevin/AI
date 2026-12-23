@@ -139,7 +139,14 @@ class ChatBot {
     });
 
     if (!response.ok) {
-      throw new Error(`HTTP error! status: ${response.status}`);
+      let detail = '';
+      try {
+        const data = await response.json();
+        detail = data.error ? ` (${data.error})` : '';
+      } catch {
+        // The body was not JSON, so show the status alone.
+      }
+      throw new Error(`HTTP error! status: ${response.status}${detail}`);
     }
 
     return await response.json();
