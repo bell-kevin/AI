@@ -1,0 +1,25 @@
+<!doctype html><meta charset="utf-8"><title>bg test</title><pre id="out">running</pre>
+<script>
+const out = document.getElementById('out'); const log = (m) => { out.textContent += '\n' + m; };
+(async () => {
+  log('webgpu ' + ('gpu' in navigator));
+  log('BackgroundFetchManager ' + ('BackgroundFetchManager' in window));
+  log('wakeLock ' + ('wakeLock' in navigator));
+  try { const l = await navigator.wakeLock.request('screen'); log('wake lock taken ' + !l.released); l.release(); } catch (e) { log('wake lock error ' + e); }
+  const reg = await navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' });
+  await navigator.serviceWorker.ready; log('sw ready ' + !!reg.active);
+  const base = 'https://huggingface.co/mlc-ai/Qwen3.5-0.8B-q4f16_1-MLC/resolve/main/';
+  const urls = [base + 'tokenizer_config.json', base + 'params_shard_1.bin'];
+  navigator.serviceWorker.addEventListener('message', (e) => log('sw message ' + JSON.stringify(e.data)));
+  try {
+    const old = await reg.backgroundFetch.get('test'); if (old) await old.abort();
+    const job = await reg.backgroundFetch.fetch('test', urls, { title: 'test' });
+    log('fetch started ' + job.id);
+    job.addEventListener('progress', () => log(`progress ${job.downloaded} result=${job.result} reason=${job.failureReason}`));
+  } catch (e) { log('bgfetch error ' + e); }
+  setTimeout(async () => {
+    const c = await caches.open('webllm/model'); const keys = (await c.keys()).map((r) => r.url);
+    for (const u of urls) { const r = await c.match(u); log('saved ' + u.split('/').pop() + ' ' + (r ? (await r.blob()).size : 'no')); }
+  }, 20000);
+})().catch((e) => log('error ' + e));
+</script>
