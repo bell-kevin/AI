@@ -10,8 +10,11 @@ const MODELS = {
 // what the assistant is.
 const SYSTEM_PROMPT =
   'You are AI Assistant, a helpful AI chatbot. You are an AI, not a person. ' +
-  'Answer the question accurately and clearly in plain English. ' +
-  'Keep replies short unless the user asks for detail. If you are not sure, say so.';
+  'Answer in plain English, in a few sentences unless the user asks for detail. ' +
+  'Never make up facts, names, numbers or dates. When looked-up facts are given, ' +
+  'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
+// Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
+const LOOKUPS_URL = new URL('lookups.js', window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
 // default to temperature 1.0, which made the small model ramble. A light
@@ -457,11 +460,14 @@ class ChatBot {
     this.showTypingIndicator();
 
     try {
+      // Look facts up while the model loads, so the two waits overlap.
+      const lookup = this.lookUp(message);
       const engine = await this.loadEngine();
+      const { facts, sources } = await lookup;
       const messages = [
         { role: 'system', content: SYSTEM_PROMPT },
         ...this.recentHistory(message),
-        { role: 'user', content: message },
+        { role: 'user', content: this.withFacts(message, facts) },
       ];
 
       const stream = await engine.chat.completions.create({
@@ -495,6 +501,7 @@ class ChatBot {
       }
       const reply = this.cleanReply(raw) || 'Sorry, I could not come up with an answer. Please try asking another way.';
       bubble.innerHTML = renderMarkdown(reply);
+      this.addSources(bubble, sources);
       this.chatHistory.push({ role: 'user', content: message }, { role: 'assistant', content: reply });
       this.isTyping = false;
       this.handleInputChange();
@@ -508,6 +515,49 @@ class ChatBot {
       }
       console.error('Chat error:', error);
     }
+  }
+
+  // Facts for this question from lookups.js. A lookup that fails just leaves
+  // its fact out, so the model can still answer.
+  async lookUp(message) {
+    try {
+      const lookups = await import(LOOKUPS_URL);
+      return await lookups.lookUp(message);
+    } catch (err) {
+      console.warn('Lookups unavailable', err);
+      return { facts: [], sources: [] };
+    }
+  }
+
+  // Put the looked-up facts ahead of the question. Only this turn gets them;
+  // the history keeps the plain question.
+  withFacts(message, facts) {
+    if (!facts.length) return message;
+    return (
+      'Facts looked up just now. They are correct and up to date, so trust them over ' +
+      'your own memory, and only mention the ones that help answer:\n' +
+      facts.map((fact) => `- ${fact}`).join('\n') +
+      `\n\nQuestion: ${message}`
+    );
+  }
+
+  // A small "Sources" line under an answer, built from text nodes so a
+  // source's title can't add HTML to the page.
+  addSources(bubble, sources) {
+    if (!sources || !sources.length) return;
+    const line = document.createElement('div');
+    line.className = 'message-sources';
+    line.append('Sources: ');
+    sources.forEach((source, index) => {
+      if (index) line.append(' · ');
+      const link = document.createElement('a');
+      link.href = source.url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = source.label;
+      line.append(link);
+    });
+    bubble.insertAdjacentElement('afterend', line);
   }
 
   // The most recent complete question-and-answer pairs that fit the budget
