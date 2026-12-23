@@ -1,6 +1,6 @@
 // The AI model runs in the visitor's browser with WebLLM, so there is no
-// server and no API key. Computers get the smarter 2B model; phones and
-// low-memory devices get the smaller 0.8B model, which downloads faster.
+// server and no API key. Every device tries the smarter 2B model first and
+// falls back to the smaller 0.8B model if the 2B can't load.
 const WEBLLM_URL = 'https://esm.run/@mlc-ai/web-llm@0.2.89';
 const MODELS = {
   large: { id: 'Qwen3.5-2B-q4f16_1-MLC', label: 'Qwen3.5 2B', size: 'about 1 GB' },
@@ -149,15 +149,6 @@ function browserHint() {
     return ' This browser is built on Android WebView, which often can\'t run the model. Opening this page in Chrome should work.';
   }
   return '';
-}
-
-function isSmallDevice() {
-  const ua = navigator.userAgent || '';
-  const mobile =
-    (navigator.userAgentData && navigator.userAgentData.mobile) ||
-    /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
-  const lowMemory = navigator.deviceMemory !== undefined && navigator.deviceMemory <= 4;
-  return mobile || lowMemory;
 }
 
 class ChatBot {
@@ -369,7 +360,7 @@ class ChatBot {
       }
 
       const webllm = await import(WEBLLM_URL);
-      const models = isSmallDevice() ? [MODELS.small] : [MODELS.large, MODELS.small];
+      const models = [MODELS.large, MODELS.small];
 
       // Try each model with the browser's Cache API first. If the browser runs
       // out of room for it there, try again with IndexedDB, which some
