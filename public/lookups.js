@@ -361,6 +361,13 @@ export function placeFromQuestion(question) {
     const place = rest && placeFrom(rest[0]);
     if (place) return place;
   }
+  // No "in": "weather Clearfield Utah now" or "Ogden weather tomorrow".
+  const after = text.match(/^(?:weather|forecast|temperature)\s+(?:for\s+|in\s+)?([a-z][\w .,'-]*)$/i);
+  if (after) return placeFrom(after[1]);
+  const before = text.match(/^([a-z][\w .,'-]*?)\s+(?:weather|forecast)\b/i);
+  if (before && !/^(what|whats|what's|how|hows|how's|is|are|will|does|do|can|should|tell|give|show|the|local|current|today|tomorrow|any)\b/i.test(before[1])) {
+    return placeFrom(before[1]);
+  }
   return null;
 }
 
@@ -380,7 +387,7 @@ function placeFrom(text) {
     .replace(/^the\s+/i, '')
     .replace(/[\s,.]+$/, '')
     .trim();
-  if (!place || TIME_WORDS.test(place) || /^(my|our|your|home|here|the moment)\b/i.test(place)) {
+  if (!place || TIME_WORDS.test(place) || /^(my|our|your|me|you|us|home|here|there|where|the moment|near|around|outside|like|right|currently|in|for|at|on)\b/i.test(place)) {
     return null;
   }
   return place;
@@ -539,6 +546,8 @@ function usesFahrenheit() {
 const PLAIN_WEATHER_WORDS = new RegExp(
   `\\b(whats|what|hows|how|is|it|the|weather|forecast|temperature|like|going|to|be|` +
     `today|tomorrow|now|right|currently|current|outside|here|tell|me|give|show|please|for|in|at|on|` +
+    // "where I am", "near me", "in my area", "around here", "local"
+    `where|i|im|am|my|area|location|near|around|local|by|` +
     `${WEEKDAYS.slice(1, -1)})\\b`,
   'gi'
 );
@@ -871,8 +880,8 @@ export function isOnlyMath(question) {
 export async function lookUp(question) {
   const facts = [];
   const sources = [];
-  // A finished answer for a plain weather question, so the page can reply
-  // before the model has loaded.
+  // A finished answer for a plain question, which the page shows without
+  // waiting for the model.
   let quickAnswer = null;
 
   // Date and time questions are answered from the device's clock.

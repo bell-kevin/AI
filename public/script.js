@@ -15,7 +15,7 @@ const SYSTEM_PROMPT =
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
 // Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-23j';
+const ASSET_VERSION = '2026-12-23l';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
@@ -595,9 +595,10 @@ class ChatBot {
     // Auto-resize textarea
     this.messageInput.addEventListener('input', () => this.autoResizeTextarea());
 
-    // Start downloading the model as soon as the visitor shows interest, so it
-    // is often ready by the time they finish typing.
-    const warmUp = () => this.loadEngine().catch(() => {});
+    // Start loading the model as soon as the visitor shows interest, so it is
+    // often ready by the time they finish typing. Only a model that's already saved: a download waits for a question
+    // that needs the model, since many are answered without it.
+    const warmUp = () => this.loadEngine({ onlySaved: true }).catch(() => {});
     this.messageInput.addEventListener('focus', warmUp, { once: true });
     this.suggestionChips.forEach((chip) => chip.addEventListener('pointerdown', warmUp, { once: true }));
   }
@@ -621,8 +622,9 @@ class ChatBot {
     // Update character count
     this.charCount.textContent = `${length}/2000`;
     
-    // Update send button state
-    this.sendBtn.disabled = !value || this.isTyping;
+    // Update send button state. While a question only waits for the model to
+    // load, another one can still be sent.
+    this.sendBtn.disabled = !value || (this.isTyping && !this.waitingForModel);
     
     this.charCount.classList.toggle('near-limit', length > 1500);
 
@@ -643,7 +645,14 @@ class ChatBot {
 
   async handleSendMessage() {
     const message = this.messageInput.value.trim();
-    if (!message || this.isTyping) return;
+    if (!message || (this.isTyping && !this.waitingForModel)) return;
+
+    // A question asked while the last one still waits for the model to load
+    // goes ahead; the waiting one is let go (the model keeps loading).
+    if (this.waitingForModel) this.stopWaiting();
+    this.sendId = (this.sendId || 0) + 1;
+    const sendId = this.sendId;
+    const stillCurrent = () => sendId === this.sendId;
 
     // Hide welcome section and show messages
     this.showMessagesContainer();
@@ -662,15 +671,19 @@ class ChatBot {
     try {
       // Look facts up while the model loads, so the two waits overlap.
       const lookup = this.lookUp(message);
-      const engineReady = this.loadEngine();
+      // Start a saved model loading right away. A model that isn't saved yet
+      // is downloaded only if this question needs it, below.
+      this.loadEngine({ onlySaved: true }).catch(() => {});
 
-      // A plain weather, word, math or "who is" question gets its answer
-      // straight from the lookup while the model is still loading, which can
-      // take a minute on a phone. The model keeps loading for the next question.
-      if (!this.engine) {
+      // A plain question about the weather, a word, a calculation, a unit
+      // conversion, the date or time, or who someone is gets its answer
+      // straight from the lookup, loaded model or not: the model would only
+      // reword the same facts, and on a phone that takes several seconds. If
+      // the model is still loading, it keeps loading for the next question.
+      {
         const early = await lookup;
-        if (early.quickAnswer && !this.engine) {
-          engineReady.catch(() => {});
+        if (!stillCurrent()) return;
+        if (early.quickAnswer) {
           this.hideTypingIndicator();
           const bubble = this.addMessage('', 'bot');
           bubble.innerHTML = renderMarkdown(early.quickAnswer);
@@ -685,7 +698,8 @@ class ChatBot {
         }
       }
 
-      const engine = await engineReady;
+      const engine = await this.loadEngine();
+      if (!stillCurrent()) return;
       const { facts, sources, calculation } = await lookup;
       const messages = [
         { role: 'system', content: SYSTEM_PROMPT },
@@ -729,6 +743,8 @@ class ChatBot {
       this.isTyping = false;
       this.handleInputChange();
     } catch (error) {
+      // A question that was let go for a newer one has nothing to show.
+      if (!stillCurrent()) return;
       this.hideTypingIndicator();
       this.isTyping = false;
       this.handleInputChange();
@@ -978,6 +994,9 @@ class ChatBot {
       this.worker = worker;
       this.cacheBackend = cacheBackend;
       this.setStatus(`Running ${model.label} in your browser`, null);
+      // Ask the browser to keep the saved model when it's short on space.
+      // Browsers that don't offer this, or say no, just carry on as before.
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
       // Clean up in the background; a failure here never affects the chat.
       this.cleanUpModelFiles(webllm, model, cacheBackend).catch((err) =>
         console.warn('Could not remove unused model files', err)
@@ -1150,8 +1169,19 @@ class ChatBot {
     return bubble;
   }
 
+  // Let go of the question that's waiting for the model, for a newer one.
+  stopWaiting() {
+    this.sendId = (this.sendId || 0) + 1;
+    this.hideTypingIndicator();
+    this.addMessage(
+      "I stopped waiting on that question so I could answer your new one. The AI model is still loading, so you can ask it again in a moment.",
+      'bot'
+    );
+  }
+
   showTypingIndicator() {
     this.isTyping = true;
+    this.waitingForModel = true;
     this.sendBtn.disabled = true;
     
     const typingElement = document.createElement('div');
@@ -1178,6 +1208,7 @@ class ChatBot {
 
   hideTypingIndicator() {
     this.isTyping = false;
+    this.waitingForModel = false;
     this.handleInputChange();
     
     const typingElement = this.messages.querySelector('.typing');
