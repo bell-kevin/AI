@@ -16,7 +16,7 @@ const SYSTEM_PROMPT =
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
 // Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-23v';
+const ASSET_VERSION = '2026-12-23w';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
@@ -1059,9 +1059,14 @@ class ChatBot {
         }
       }
 
-      // The download started when the page opened; offer instant questions
+      // The model is still downloading or loading; offer instant questions
       // while this one waits for it.
-      if (this.downloading) this.showWaitTips();
+      // Only after a couple of seconds, so a quick load doesn't flash them.
+      if (!this.engine) {
+        setTimeout(() => {
+          if (!this.engine && this.waitingForModel && stillCurrent()) this.showWaitTips();
+        }, 2000);
+      }
       const engine = await this.loadEngine();
       if (!stillCurrent()) return;
       const { facts, sources, calculation } = await lookup;
@@ -1672,7 +1677,9 @@ class ChatBot {
     if (this.shownWaitTips) return;
     this.shownWaitTips = true;
     const bubble = this.addMessage(
-      "The AI model is downloading for the first time, so that answer will take a few minutes. These are answered right away while you wait:",
+      this.downloading
+        ? 'The AI model is downloading for the first time, so that answer will take a few minutes. These are answered right away while you wait:'
+        : 'The AI model is still starting up, so that answer will take a moment. These are answered right away while you wait:',
       'bot'
     );
     const list = document.createElement('div');
