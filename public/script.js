@@ -12,9 +12,11 @@ const SYSTEM_PROMPT =
   'You are AI Assistant, a helpful AI chatbot. You are an AI, not a person. ' +
   'Answer the question accurately and clearly in plain English. ' +
   'Keep replies short unless the user asks for detail. If you are not sure, say so.';
-// The model files default to temperature 1.0 and top_p 1.0, which makes a
-// small model ramble. Lower values keep its answers on track.
-const SAMPLING = { temperature: 0.4, top_p: 0.8, repetition_penalty: 1.05 };
+// Greedy decoding: temperature 0 makes the model always pick its most likely
+// next word, so the same question gets the same answer. The model files
+// default to temperature 1.0, which made the small model ramble. A light
+// repetition penalty stops greedy decoding from getting stuck in a loop.
+const SAMPLING = { temperature: 0, top_p: 1, repetition_penalty: 1.05, seed: 0 };
 // Both models have a 4096-token window. Keep the conversation well under it
 // (roughly 3 characters per token), leaving room for the reply.
 const HISTORY_CHAR_BUDGET = 7500;
