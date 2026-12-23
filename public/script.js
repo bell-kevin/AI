@@ -16,7 +16,7 @@ const SYSTEM_PROMPT =
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
 // Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-23u';
+const ASSET_VERSION = '2026-12-23v';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
@@ -39,6 +39,36 @@ const HISTORY_BUDGET = ON_PHONE ? 2500 : HISTORY_CHAR_BUDGET;
 // the 2B model kept the app busy long enough for Android to say it wasn't
 // responding, so these get the smaller model, which does far less work per word.
 const IN_APP_BROWSER = /Android/i.test(navigator.userAgent || '') && /; wv\)|DuckDuckGo\//i.test(navigator.userAgent || '');
+// Slow mode: browsers that can't run the model on the graphics chip
+// (Firefox on Android and Linux, for example) run a small model on the
+// processor instead, with wllama (llama.cpp built for the browser). GitHub
+// Pages can't send the headers that allow several threads, so it uses one
+// core: answers take about a minute on a phone.
+const WLLAMA_URL = 'https://cdn.jsdelivr.net/npm/@wllama/wllama@4.1.0/esm/index.js';
+const WLLAMA_WASM = 'https://cdn.jsdelivr.net/npm/@wllama/wllama@4.1.0/esm/wasm/wllama.wasm';
+const CPU_MODEL = {
+  id: 'Qwen3.5-0.8B-Q4_K_M-gguf',
+  label: 'Qwen3.5 0.8B',
+  size: 'about 530 MB',
+  url: 'https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf',
+  cpu: true,
+};
+// Adding ?slowmode to the address tries slow mode in any browser, for testing.
+const FORCE_SLOW_MODE = new URLSearchParams(window.location.search).has('slowmode');
+const SLOW_MODE_NOTE = "Slow mode: this browser can't use the graphics chip";
+
+// Whether the WebGPU models can run here: a graphics adapter with 16-bit
+// shader support, which both models need.
+async function canUseGpu() {
+  if (!navigator.gpu) return false;
+  try {
+    const adapter = await navigator.gpu.requestAdapter();
+    return Boolean(adapter && adapter.features && adapter.features.has('shader-f16'));
+  } catch {
+    return false;
+  }
+}
+
 const MODEL_ORDER = IN_APP_BROWSER ? ['small', 'large'] : ['large', 'small'];
 const modelsInOrder = () => MODEL_ORDER.map((key) => MODELS[key]);
 const MAX_REPLY_TOKENS = ON_PHONE ? 400 : 1024;
@@ -577,7 +607,37 @@ async function measureModelFiles() {
       total += size;
     }
   }
+  // Slow mode's model is kept by wllama in the browser's private file storage.
+  for (const entry of await slowModeFiles()) {
+    const label = `${CPU_MODEL.label} (slow mode)`;
+    byModel.set(label, (byModel.get(label) || 0) + entry.size);
+    total += entry.size;
+  }
   return { byModel, total, indexedDbCopy: await hasIndexedDbCopy() };
+}
+
+// The slow-mode model files that are saved, if any. Only looks when this
+// browser has used slow mode, so other visitors don't load wllama for it.
+const SLOW_MODE_USED_KEY = 'ai-assistant-slow-mode-used';
+async function slowModeFiles() {
+  try {
+    if (!localStorage.getItem(SLOW_MODE_USED_KEY)) return [];
+    const { CacheManager } = await import(WLLAMA_URL);
+    return await new CacheManager().list();
+  } catch {
+    return [];
+  }
+}
+
+async function deleteSlowModeFiles() {
+  try {
+    if (!localStorage.getItem(SLOW_MODE_USED_KEY)) return;
+    const { CacheManager } = await import(WLLAMA_URL);
+    await new CacheManager().clear();
+    localStorage.removeItem(SLOW_MODE_USED_KEY);
+  } catch (err) {
+    console.warn('Could not delete the slow-mode model', err);
+  }
 }
 
 function formatBytes(bytes) {
@@ -806,7 +866,6 @@ class ChatBot {
   // it isn't saved yet, so it's often ready by the first question that needs
   // it. Instant answers (weather, math, words and the rest) never wait on it.
   async loadIfSaved() {
-    if (!navigator.gpu) return;
     this.loadEngine().catch((err) => console.warn('Model could not load on page open', err));
   }
 
@@ -1015,7 +1074,8 @@ class ChatBot {
       const stream = await engine.chat.completions.create({
         messages,
         stream: true,
-        max_tokens: MAX_REPLY_TOKENS,
+        // Slow mode writes a word or so a second, so its answers stay short.
+        max_tokens: engine.cpu ? 250 : MAX_REPLY_TOKENS,
         ...SAMPLING,
         extra_body: { enable_thinking: false },
       });
@@ -1129,7 +1189,8 @@ class ChatBot {
   // together with the new message.
   recentHistory(newMessage) {
     let used = newMessage.length;
-    const budget = HISTORY_BUDGET;
+    // Slow mode reads the conversation slowly too, so it gets less of it.
+    const budget = this.engine && this.engine.cpu ? 1200 : HISTORY_BUDGET;
     const kept = [];
     for (let i = this.chatHistory.length - 2; i >= 0; i -= 2) {
       const pair = this.chatHistory.slice(i, i + 2);
@@ -1155,11 +1216,7 @@ class ChatBot {
     this.onlySaved = onlySaved;
 
     this.enginePromise = (async () => {
-      if (!navigator.gpu) {
-        const err = new Error('WebGPU is not available');
-        err.userMessage = NO_WEBGPU_MESSAGE + browserHint();
-        throw err;
-      }
+      if (FORCE_SLOW_MODE || !(await canUseGpu())) return this.loadCpuEngine();
 
       const webllm = await import(WEBLLM_URL);
       // Skip a model that downloaded but couldn't run here recently.
@@ -1218,6 +1275,8 @@ class ChatBot {
       }
 
       const err = lastError || new Error('Could not load the AI model');
+      // The graphics chip turned out not to be usable after all: use slow mode.
+      if (isNoGpuError(err) && !this.onlySaved) return this.loadCpuEngine();
       if (isNoGpuError(err)) {
         err.userMessage = NO_WEBGPU_MESSAGE + browserHint();
       } else if (isNetworkError(err)) {
@@ -1343,6 +1402,85 @@ class ChatBot {
     }
   }
 
+  // Slow mode: run the small model on the processor with wllama.
+  async loadCpuEngine() {
+    const model = CPU_MODEL;
+    const { Wllama, LoggerWithoutDebug } = await import(WLLAMA_URL);
+    try {
+      localStorage.setItem(SLOW_MODE_USED_KEY, '1');
+    } catch {
+      // Private browsing; the storage panel just won't list this model.
+    }
+    const wllama = new Wllama({ default: WLLAMA_WASM }, { logger: LoggerWithoutDebug });
+    const cached = await wllama.cacheManager
+      .list()
+      .then((entries) => entries.some((e) => e.metadata && e.metadata.originalURL === model.url && e.size === e.metadata.originalSize))
+      .catch(() => false);
+    if (this.onlySaved && !cached) {
+      const err = new Error(`${model.label} isn't saved on this device`);
+      err.notSaved = true;
+      throw err;
+    }
+    const speedSamples = [];
+    if (!cached) {
+      this.downloading = true;
+      if (this.waitingForModel) this.showWaitTips();
+      holdScreenOn(true);
+    }
+    this.setStatus(`${SLOW_MODE_NOTE}. ${cached ? `Loading ${model.label}...` : `Starting download of ${model.label} (${model.size})...`}`, -1);
+    try {
+      await wllama.loadModelFromUrl(model.url, {
+        n_ctx: 4096,
+        n_gpu_layers: 0,
+        progressCallback: ({ loaded, total }) => {
+          if (!total) return;
+          const pct = Math.min(100, Math.floor((loaded * 100) / total));
+          const left = timeLeft(speedSamples, loaded, total);
+          this.setStatus(
+            `${SLOW_MODE_NOTE}. Downloading ${model.label}: ${Math.round(loaded / 1048576)} MB of ~${Math.round(total / 1048576)} MB (${pct}%)` +
+              (left ? `, ${left}` : ''),
+            pct / 100
+          );
+        },
+      });
+    } catch (err) {
+      wllama.exit().catch(() => {});
+      err.userMessage =
+        "Sorry, this browser can't run the AI model on its graphics chip, and the slower version " +
+        "couldn't load either. Instant answers like the weather and math still work. A recent " +
+        'Chrome, Edge or Safari can run the full model.' + errorDetails(err);
+      throw err;
+    } finally {
+      this.downloading = false;
+      holdScreenOn(false);
+    }
+    const engine = {
+      cpu: true,
+      chat: {
+        completions: {
+          create: (options) =>
+            wllama.createChatCompletion({
+              messages: options.messages,
+              max_tokens: options.max_tokens,
+              temperature: 0,
+              top_p: 1,
+              repeat_penalty: options.repetition_penalty || 1.05,
+              seed: 0,
+              chat_template_kwargs: { enable_thinking: false },
+              stream: true,
+            }),
+        },
+      },
+      unload: () => wllama.exit(),
+    };
+    this.engine = engine;
+    this.model = model;
+    this.wllama = wllama;
+    this.setStatus(`${SLOW_MODE_NOTE}, so ${model.label} runs on the processor and answers take a minute or so`, null);
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    return engine;
+  }
+
   // Once a model runs, remove what it doesn't need: other copies in the other
   // store, and other models when they aren't worth keeping. The 2B's saved
   // files are kept while the 0.8B is only standing in for it after a failed
@@ -1429,6 +1567,7 @@ class ChatBot {
       this.loadAttempt++;
       const webllm = await import(WEBLLM_URL);
       await removeUnusedModelFiles(webllm, [], 'cache');
+      await deleteSlowModeFiles();
       localStorage.removeItem(SKIP_KEY);
       this.setStatus('Runs in your browser', null);
       this.storageSummary.textContent = 'Deleted. No AI models are saved in this browser.';
@@ -1582,7 +1721,7 @@ class ChatBot {
             <div class="typing-dot"></div>
             <div class="typing-dot"></div>
           </div>
-          <span>${this.engine ? 'AI is thinking...' : 'Getting the AI ready...'}</span>
+          <span>${this.engine ? (this.engine.cpu ? 'AI is thinking (slow mode)...' : 'AI is thinking...') : 'Getting the AI ready...'}</span>
         </div>
       </div>
     `;
