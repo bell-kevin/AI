@@ -369,8 +369,8 @@ async function geocode(place) {
   return { latitude: match.latitude, longitude: match.longitude, label: placeLabel(match.name, match.admin1, match.country_code, match.country) };
 }
 
-// The visitor's own location, rounded to about a kilometer (all a forecast
-// needs), with the name of the town it's in. Kept for the rest of the visit, so
+// The visitor's own location, rounded to about a kilometer for the forecast
+// (all it needs), with the name of the town it's in. Kept for the rest of the visit, so
 // follow-up questions use the same place without asking again.
 let savedDeviceLocation = null;
 
@@ -384,9 +384,14 @@ async function deviceLocation() {
     });
   });
   if (!position) return null;
-  const latitude = Math.round(position.coords.latitude * 100) / 100;
-  const longitude = Math.round(position.coords.longitude * 100) / 100;
-  const name = await townAt(latitude, longitude).catch(() => null);
+  const { latitude: exactLat, longitude: exactLon } = position.coords;
+  const round = (value, places) => Math.round(value * 10 ** places) / 10 ** places;
+  const latitude = round(exactLat, 2);
+  const longitude = round(exactLon, 2);
+  // The town is looked up from a point rounded to about 100 meters instead: a
+  // kilometer can land in the next town over (Layton for someone in
+  // Clearfield), and 100 meters still doesn't point to a house.
+  const name = await townAt(round(exactLat, 3), round(exactLon, 3)).catch(() => null);
   savedDeviceLocation = {
     latitude,
     longitude,
@@ -403,7 +408,8 @@ async function townAt(latitude, longitude) {
       `&lat=${latitude}&lon=${longitude}`
   );
   const a = data.address || {};
-  const town = a.city || a.town || a.village || a.hamlet || a.municipality || a.county;
+  // Only a real town name; a county isn't a place anyone says they live in.
+  const town = a.city || a.town || a.village || a.hamlet || a.municipality;
   return town ? placeLabel(town, a.state, a.country_code, a.country) : null;
 }
 
