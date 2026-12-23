@@ -1175,11 +1175,15 @@ export function articleMatches(subject, title, extract) {
   return found >= (words.length <= 2 ? words.length : Math.ceil((words.length * 2) / 3));
 }
 
+// "Explain the civil war" or "Why did Rome fall?" needs more than a summary
+// line, or the model fills the gaps from memory and can get them wrong.
+const EXPLAIN_QUESTION = /^(?:please\s+|can you\s+)?(?:explain|describe|tell me about|why|how)\b|\b(cause|causes|caused|reason|reasons|history|significance)\b/i;
+
 async function wikipediaFact(subject, question = '') {
   const url =
     'https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&origin=*' +
     '&generator=search&gsrlimit=3&prop=extracts|info&inprop=url&exintro=1&explaintext=1' +
-    '&exsentences=3&redirects=1&gsrsearch=' +
+    `&exsentences=${EXPLAIN_QUESTION.test(question) ? 8 : 3}&redirects=1&gsrsearch=` +
     encodeURIComponent(subject);
   const data = await fetchJson(url);
   const pages = ((data.query && data.query.pages) || []).sort((a, b) => a.index - b.index);
