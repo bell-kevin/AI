@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Layout test</title>
+<style>body{margin:8px;font:12px sans-serif;display:flex;gap:8px;flex-wrap:wrap;background:#999}
+figure{margin:0}iframe{border:0;background:#fff;height:760px}</style></head>
+<body>
+<script>
+const convo = [
+  ['user', 'Who is Donald Trump?'],
+  ['bot', '<p>Donald Trump is an American politician, media personality, and businessman who serves as the 47th president of the United States. He was born on June 14, 1946, in New York City. He also served as the 45th president from 2017 to 2021.</p>', 'Wikipedia: Donald Trump'],
+  ['user', "What's the weather in Clearfield, Utah tomorrow?"],
+  ['bot', '<p>Tomorrow, Clearfield, Utah, is expected to be overcast with a high of 34°F and a low of 16°F, with a 2% chance of rain or snow.</p>', 'Open-Meteo'],
+  ['user', 'What is 15% of 80?'],
+  ['bot', '<p>15% of 80 is 12.</p>'],
+];
+const cases = new URLSearchParams(location.search).get('set') === '2'
+  ? [[412,'dark',100],[360,'light',130]]
+  : [[360,'light',100],[412,'light',100]];
+for (const [w, theme, scale] of cases) {
+  const f = document.createElement('figure');
+  const cap = document.createElement('figcaption'); cap.textContent = `${w}px ${theme} text ${scale}%`;
+  const ifr = document.createElement('iframe'); ifr.src = 'index.html'; ifr.width = w;
+  ifr.onload = () => {
+    const d = ifr.contentDocument;
+    d.documentElement.setAttribute('data-theme', theme); d.documentElement.style.fontSize = scale + '%';
+    d.getElementById('welcomeSection').classList.add('hidden');
+    d.getElementById('messagesContainer').classList.add('visible');
+    d.getElementById('modelStatus').textContent = 'Running Qwen3.5 2B in your browser';
+    const list = d.getElementById('messages');
+    convo.forEach(([who, html, src], i) => {
+      const m = d.createElement('div'); m.className = 'message ' + who; m.style.opacity = 1; m.style.transform = 'none';
+      if (i === 4) m.classList.add('show-time');
+      m.innerHTML = `<div class="message-avatar"><i class="fas fa-${who === 'user' ? 'user' : 'robot'}"></i></div>
+        <div class="message-content"><div class="message-bubble">${html}</div>
+        ${src ? `<div class="message-sources">Sources: <a href="#">${src}</a></div>` : ''}
+        <div class="message-time">11:2${i} AM</div></div>`;
+      list.append(m);
+    });
+    const mc = d.getElementById('messagesContainer'); mc.scrollTop = mc.scrollHeight;
+  };
+  f.append(cap, ifr); document.body.append(f);
+}
+</script></body></html>

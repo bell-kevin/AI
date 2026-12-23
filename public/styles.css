@@ -335,7 +335,7 @@ body {
 .messages {
   display: flex;
   flex-direction: column;
-  gap: 1.5rem;
+  gap: 1.25rem;
   max-width: 1000px;
   margin: 0 auto;
   width: 100%;
@@ -390,18 +390,28 @@ body {
   flex: 1;
   min-width: 0;
   max-width: calc(100% - 3.5rem);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+/* A question takes only as much room as its text, on the right. */
+.message.user .message-content {
+  align-items: flex-end;
 }
 
 .message-bubble {
-  padding: 1rem 1.25rem;
+  padding: 0.75rem 1rem;
   border-radius: var(--radius-lg);
   font-size: 0.9375rem;
-  line-height: 1.6;
+  line-height: 1.55;
   word-wrap: break-word;
   position: relative;
-  box-shadow: var(--shadow-sm);
-  width: 100%;
   max-width: 100%;
+}
+
+.message.bot .message-bubble {
+  width: 100%;
 }
 
 .message.user .message-bubble {
@@ -418,9 +428,9 @@ body {
 }
 
 .message-time {
-  font-size: 0.75rem;
+  font-size: 0.6875rem;
   color: var(--text-tertiary);
-  margin-top: 0.5rem;
+  margin-top: 0.25rem;
   text-align: right;
 }
 
@@ -431,7 +441,7 @@ body {
 .message-sources {
   font-size: 0.75rem;
   color: var(--text-tertiary);
-  margin-top: 0.375rem;
+  margin-top: 0.25rem;
   overflow-wrap: anywhere;
 }
 
@@ -598,7 +608,9 @@ body {
   flex: 1;
   min-width: 0;
   text-align: center;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Loading Overlay */
@@ -745,19 +757,39 @@ body {
   }
   
   .messages-container {
-    padding: 1rem;
+    padding: 0.75rem;
   }
-  
+
   .messages {
-    gap: 1rem;
-  }
-  
-  .message {
     gap: 0.75rem;
+    padding-bottom: 0.25rem;
   }
-  
+
+  /* No avatars on phones: the side the bubble sits on already says who wrote it. */
+  .message-avatar {
+    display: none;
+  }
+
   .message-content {
-    max-width: calc(100% - 3rem);
+    max-width: 100%;
+  }
+
+  .message.user .message-content {
+    max-width: 85%;
+    margin-left: auto;
+  }
+
+  /* Times show when a message is tapped, instead of under every message. */
+  .message-time {
+    display: none;
+  }
+
+  .message.show-time .message-time {
+    display: block;
+  }
+
+  .input-footer {
+    margin-top: 0.375rem;
   }
   
   .input-section {
@@ -787,12 +819,8 @@ body {
     padding: 0.625rem 0.75rem;
   }
   
-  .messages-container {
-    padding: 0.75rem;
-  }
-  
   .message-bubble {
-    padding: 0.875rem 1rem;
+    padding: 0.625rem 0.875rem;
   }
 }
 
