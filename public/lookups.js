@@ -422,7 +422,15 @@ export async function lookUp(question) {
   if (word) {
     jobs.push(dictionaryFact(word));
   } else if (isWeatherQuestion(question)) {
-    jobs.push(weatherFact(question));
+    // Without this, a failed lookup would leave the model to guess the weather.
+    jobs.push(
+      weatherFact(question).catch((err) => {
+        console.warn('Weather lookup failed', err);
+        return {
+          fact: "Weather lookup: the forecast couldn't be loaded right now. Tell the user you can't get the weather at the moment. Don't guess it.",
+        };
+      })
+    );
   } else if (!math) {
     const subject = wikiSubject(question);
     if (subject) jobs.push(wikipediaFact(subject));
