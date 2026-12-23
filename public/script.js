@@ -15,7 +15,7 @@ const SYSTEM_PROMPT =
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
 // Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-23k';
+const ASSET_VERSION = '2026-12-23l';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
@@ -595,9 +595,10 @@ class ChatBot {
     // Auto-resize textarea
     this.messageInput.addEventListener('input', () => this.autoResizeTextarea());
 
-    // Start downloading the model as soon as the visitor shows interest, so it
-    // is often ready by the time they finish typing.
-    const warmUp = () => this.loadEngine().catch(() => {});
+    // Start loading the model as soon as the visitor shows interest, so it is
+    // often ready by the time they finish typing. Only a model that's already saved: a download waits for a question
+    // that needs the model, since many are answered without it.
+    const warmUp = () => this.loadEngine({ onlySaved: true }).catch(() => {});
     this.messageInput.addEventListener('focus', warmUp, { once: true });
     this.suggestionChips.forEach((chip) => chip.addEventListener('pointerdown', warmUp, { once: true }));
   }
@@ -662,7 +663,9 @@ class ChatBot {
     try {
       // Look facts up while the model loads, so the two waits overlap.
       const lookup = this.lookUp(message);
-      const engineReady = this.loadEngine();
+      // Start a saved model loading right away. A model that isn't saved yet
+      // is downloaded only if this question needs it, below.
+      this.loadEngine({ onlySaved: true }).catch(() => {});
 
       // A plain question about the weather, a word, a calculation, a unit
       // conversion, the date or time, or who someone is gets its answer
@@ -672,7 +675,6 @@ class ChatBot {
       {
         const early = await lookup;
         if (early.quickAnswer) {
-          engineReady.catch(() => {});
           this.hideTypingIndicator();
           const bubble = this.addMessage('', 'bot');
           bubble.innerHTML = renderMarkdown(early.quickAnswer);
@@ -687,7 +689,7 @@ class ChatBot {
         }
       }
 
-      const engine = await engineReady;
+      const engine = await this.loadEngine();
       const { facts, sources, calculation } = await lookup;
       const messages = [
         { role: 'system', content: SYSTEM_PROMPT },
@@ -980,6 +982,9 @@ class ChatBot {
       this.worker = worker;
       this.cacheBackend = cacheBackend;
       this.setStatus(`Running ${model.label} in your browser`, null);
+      // Ask the browser to keep the saved model when it's short on space.
+      // Browsers that don't offer this, or say no, just carry on as before.
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
       // Clean up in the background; a failure here never affects the chat.
       this.cleanUpModelFiles(webllm, model, cacheBackend).catch((err) =>
         console.warn('Could not remove unused model files', err)

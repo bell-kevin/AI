@@ -380,7 +380,7 @@ function placeFrom(text) {
     .replace(/^the\s+/i, '')
     .replace(/[\s,.]+$/, '')
     .trim();
-  if (!place || TIME_WORDS.test(place) || /^(my|our|your|home|here|the moment)\b/i.test(place)) {
+  if (!place || TIME_WORDS.test(place) || /^(my|our|your|me|you|us|home|here|there|where|the moment)\b/i.test(place)) {
     return null;
   }
   return place;
@@ -539,6 +539,8 @@ function usesFahrenheit() {
 const PLAIN_WEATHER_WORDS = new RegExp(
   `\\b(whats|what|hows|how|is|it|the|weather|forecast|temperature|like|going|to|be|` +
     `today|tomorrow|now|right|currently|current|outside|here|tell|me|give|show|please|for|in|at|on|` +
+    // "where I am", "near me", "in my area", "around here", "local"
+    `where|i|im|am|my|area|location|near|around|local|by|` +
     `${WEEKDAYS.slice(1, -1)})\\b`,
   'gi'
 );
