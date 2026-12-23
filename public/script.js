@@ -958,7 +958,16 @@ class ChatBot {
         note.textContent = 'Plus a backup copy in IndexedDB';
         this.storageSummary.append(note);
       }
-      this.storageClearBtn.disabled = false;
+      // Clearing while the model is still downloading or starting can't stop
+      // that work cleanly, so it waits until the model is ready.
+      if (this.isModelLoading()) {
+        const note = document.createElement('div');
+        note.className = 'storage-row';
+        note.textContent = 'The model is still loading. You can clear it once it has loaded.';
+        this.storageSummary.append(note);
+      } else {
+        this.storageClearBtn.disabled = false;
+      }
     } catch (err) {
       this.storageSummary.textContent = "Couldn't read this browser's storage.";
       console.warn(err);
@@ -970,7 +979,15 @@ class ChatBot {
     this.storageBtn.setAttribute('aria-expanded', 'false');
   }
 
+  isModelLoading() {
+    return Boolean(this.enginePromise) && !this.engine;
+  }
+
   async clearDownloadedModels() {
+    if (this.isModelLoading()) {
+      this.storageSummary.textContent = 'The model is still loading. You can clear it once it has loaded.';
+      return;
+    }
     const sure = confirm(
       'Delete the AI models saved in this browser? The next question will download the model again (about 1 GB).'
     );
