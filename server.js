@@ -21,6 +21,8 @@ if (!process.env.OPENAI_API_KEY) {
   process.exit(1);
 }
 
+const MODEL = process.env.OPENAI_MODEL || 'gpt-6-luna';
+
 const openai = new OpenAI({
   apiKey: process.env.OPENAI_API_KEY,
 });
@@ -68,8 +70,9 @@ app.post('/chat', async (req, res) => {
   }
   try {
     const completion = await openai.chat.completions.create({
-      model: process.env.OPENAI_MODEL || 'gpt-6-luna',
-      reasoning_effort: 'none',
+      model: MODEL,
+      // gpt-6-luna accepts 'none'; other models may not, so leave them on their default.
+      ...(MODEL === 'gpt-6-luna' ? { reasoning_effort: 'none' } : {}),
       messages: [
         { role: 'system', content: 'You are a helpful assistant.' },
         { role: 'user', content: userMessage },
