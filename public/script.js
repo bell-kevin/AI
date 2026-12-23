@@ -15,7 +15,7 @@ const SYSTEM_PROMPT =
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
 // Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-23n';
+const ASSET_VERSION = '2026-12-23o';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
@@ -245,6 +245,7 @@ async function backgroundFetchModel(model, missing, savedBytes, total, onProgres
   };
   return new Promise((resolve) => {
     let finished = false;
+    let doneAt = 0;
     const finish = (value) => {
       if (finished) return;
       finished = true;
@@ -258,6 +259,12 @@ async function backgroundFetchModel(model, missing, savedBytes, total, onProgres
       if (await allSaved()) return finish(true);
       // The browser gave up; sw.js has saved what arrived.
       if (fetchJob.result === 'failure') setTimeout(() => finish(false), 1500);
+      // The browser finished but the files never showed up in storage, for
+      // example because saving them failed while this page wasn't open to hear.
+      if (fetchJob.result === 'success') {
+        if (!doneAt) doneAt = Date.now();
+        else if (Date.now() - doneAt > 30000) finish(false);
+      }
     };
     const onMessage = (event) => {
       if (event.data && event.data.type === 'model-download-saved' && event.data.id === id) {

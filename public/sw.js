@@ -45,9 +45,20 @@ async function tellPages(message) {
 self.addEventListener('backgroundfetchsuccess', (event) => {
   event.waitUntil(
     (async () => {
-      await saveRecords(event.registration);
-      await tellPages({ type: 'model-download-saved', id: event.registration.id });
-      await event.updateUI({ title: 'AI model downloaded. Open the page to start chatting.' });
+      let ok = true;
+      try {
+        await saveRecords(event.registration);
+      } catch (err) {
+        // For example, storage is full. The page falls back to its own download.
+        console.warn('Could not save the downloaded model files', err);
+        ok = false;
+      }
+      await tellPages({ type: 'model-download-saved', id: event.registration.id, failed: !ok });
+      await event.updateUI({
+        title: ok
+          ? 'AI model downloaded. Open the page to start chatting.'
+          : "The AI model downloaded but couldn't be saved. Open the page to try again.",
+      });
     })()
   );
 });
@@ -55,7 +66,11 @@ self.addEventListener('backgroundfetchsuccess', (event) => {
 self.addEventListener('backgroundfetchfail', (event) => {
   event.waitUntil(
     (async () => {
-      await saveRecords(event.registration);
+      try {
+        await saveRecords(event.registration);
+      } catch (err) {
+        console.warn('Could not save the downloaded model files', err);
+      }
       await tellPages({ type: 'model-download-saved', id: event.registration.id, failed: true });
       await event.updateUI({ title: 'The AI model download stopped. Open the page to finish it.' });
     })()
