@@ -231,10 +231,24 @@ export function isWeatherQuestion(question) {
 // "weather in Clearfield, Utah tomorrow" -> "Clearfield, Utah"
 // "is it raining in london" -> "london"
 export function placeFromQuestion(question) {
-  const match = question.match(/\b(?:in|for|at|near|around)\s+([a-z][\w .,'-]*)/i);
-  if (!match) return null;
+  const text = question.replace(/[?!]+\s*$/, '');
+  // Try each "in/for/at ..." phrase, so "the weather for tomorrow in Ogden"
+  // finds Ogden after skipping "tomorrow".
+  for (const match of text.matchAll(/\b(?:in|for|at|near|around)\s+(?=[a-z])/gi)) {
+    const rest = text.slice(match.index + match[0].length).match(/^[a-z][\w .,'-]*/i);
+    const place = rest && placeFrom(rest[0]);
+    if (place) return place;
+  }
+  return null;
+}
+
+function placeFrom(text) {
+  // A phrase that starts with a time word ("for tomorrow in Ogden") isn't the place.
+  if (/^(today|tonight|tomorrow|now|this|next|the (morning|afternoon|evening|weekend|week))\b/i.test(text)) {
+    return null;
+  }
   // Stop at words about time, which come after the place.
-  const place = match[1]
+  const place = text
     .split(
       /\s+(?:today|tonight|tomorrow|now|right now|this|next|on|over|during|later|in the|at the)\b/i
     )[0]
@@ -247,20 +261,78 @@ export function placeFromQuestion(question) {
   return place;
 }
 
-async function geocode(place) {
-  const [name, ...rest] = place.split(',').map((part) => part.trim()).filter(Boolean);
-  const region = rest.join(' ').toLowerCase();
+const US_STATES = {
+  AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CA: 'California',
+  CO: 'Colorado', CT: 'Connecticut', DE: 'Delaware', FL: 'Florida', GA: 'Georgia',
+  HI: 'Hawaii', ID: 'Idaho', IL: 'Illinois', IN: 'Indiana', IA: 'Iowa',
+  KS: 'Kansas', KY: 'Kentucky', LA: 'Louisiana', ME: 'Maine', MD: 'Maryland',
+  MA: 'Massachusetts', MI: 'Michigan', MN: 'Minnesota', MS: 'Mississippi', MO: 'Missouri',
+  MT: 'Montana', NE: 'Nebraska', NV: 'Nevada', NH: 'New Hampshire', NJ: 'New Jersey',
+  NM: 'New Mexico', NY: 'New York', NC: 'North Carolina', ND: 'North Dakota', OH: 'Ohio',
+  OK: 'Oklahoma', OR: 'Oregon', PA: 'Pennsylvania', RI: 'Rhode Island', SC: 'South Carolina',
+  SD: 'South Dakota', TN: 'Tennessee', TX: 'Texas', UT: 'Utah', VT: 'Vermont',
+  VA: 'Virginia', WA: 'Washington', WV: 'West Virginia', WI: 'Wisconsin', WY: 'Wyoming',
+  DC: 'District of Columbia',
+};
+// Longest first, so "West Virginia" is found before "Virginia".
+const STATE_NAMES = Object.values(US_STATES).sort((a, b) => b.length - a.length);
+
+// "salt lake City UT" -> { name: "salt lake City", region: "Utah" }
+// "Clearfield, Utah" -> { name: "Clearfield", region: "Utah" }
+// "Paris, France" -> { name: "Paris", region: "France" }
+export function splitPlace(place) {
+  const parts = place.split(',').map((part) => part.trim()).filter(Boolean);
+  let name = parts[0] || '';
+  let region = parts.slice(1).join(', ');
+  if (!region) {
+    // No comma: look for a state name or a two-letter state code at the end.
+    const words = name.split(/\s+/);
+    const last = words[words.length - 1] || '';
+    const fullState = STATE_NAMES.find((state) =>
+      new RegExp(`\\s${state.replace(/ /g, '\\s+')}$`, 'i').test(name)
+    );
+    if (fullState && words.length > fullState.split(' ').length) {
+      region = fullState;
+      name = name.replace(new RegExp(`\\s+${fullState.replace(/ /g, '\\s+')}$`, 'i'), '');
+    } else if (words.length > 1 && US_STATES[last.toUpperCase()] && last.length === 2) {
+      region = US_STATES[last.toUpperCase()];
+      name = words.slice(0, -1).join(' ');
+    }
+  }
+  // Each comma part is its own region ("Ontario, Canada"), with state codes spelled out.
+  const regions = region
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => (/^[A-Za-z]{2}$/.test(part) && US_STATES[part.toUpperCase()]) || part);
+  return { name: name.trim(), region: regions.join(', '), regions };
+}
+
+async function geocodeName(name) {
   const url =
     'https://geocoding-api.open-meteo.com/v1/search?count=10&language=en&format=json&name=' +
     encodeURIComponent(name);
   const data = await fetchJson(url);
-  const results = data.results || [];
+  return data.results || [];
+}
+
+async function geocode(place) {
+  const { name, regions } = splitPlace(place);
+  // Try the name as given, then with fewer words from the end, since the
+  // geocoder only matches place names ("salt lake City UT" finds nothing).
+  const words = name.split(/\s+/);
+  let results = [];
+  for (let n = words.length; n >= 1 && !results.length; n--) {
+    results = await geocodeName(words.slice(0, n).join(' '));
+  }
+  // A result must match every region given ("Ontario" and "Canada").
+  const wanted = regions.map((part) => part.toLowerCase());
+  const fieldsOf = (r) =>
+    [r.admin1, r.admin2, r.country, r.country_code].filter(Boolean).map((f) => f.toLowerCase());
   const match =
-    (region &&
+    (wanted.length &&
       results.find((r) =>
-        [r.admin1, r.country, r.country_code, r.admin2]
-          .filter(Boolean)
-          .some((field) => field.toLowerCase().startsWith(region) || region.startsWith(field.toLowerCase()))
+        wanted.every((part) => fieldsOf(r).some((field) => field === part || field.startsWith(part)))
       )) ||
     results[0];
   if (!match) return null;
@@ -294,8 +366,11 @@ async function weatherFact(question) {
   if (!location) {
     return {
       fact: place
-        ? `Weather lookup: no place called "${place}" was found. Ask the user to check the name.`
-        : 'Weather lookup: the location is unknown. Ask the user which city they mean.',
+        ? `Weather lookup: the forecast service couldn't match "${place}" to a place. ` +
+          "Tell the user you couldn't get the forecast for it and ask them to try the city's name, " +
+          "like \"Salt Lake City, Utah\". The place may well exist, so never say it doesn't. Don't guess the weather."
+        : 'Weather lookup: the location is unknown because the browser did not share it. ' +
+          'Ask the user which city they mean. Don\'t guess the weather.',
     };
   }
   const fahrenheit = usesFahrenheit();
@@ -348,7 +423,60 @@ export function wordFromQuestion(question) {
   return null;
 }
 
+function stripHtml(html) {
+  return html
+    .replace(/<[^>]*>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// Wiktionary has many rarer words that the Free Dictionary API lacks, such as
+// "phantasmic".
+async function wiktionaryFact(word) {
+  let data;
+  try {
+    data = await fetchJson(
+      `https://en.wiktionary.org/api/rest_v1/page/definition/${encodeURIComponent(word)}`
+    );
+  } catch (err) {
+    if (/HTTP 404/.test(String(err))) return null;
+    throw err;
+  }
+  const lines = [];
+  for (const entry of data.en || []) {
+    for (const def of (entry.definitions || []).slice(0, 2)) {
+      const text = stripHtml(def.definition || '');
+      if (text) lines.push(`(${entry.partOfSpeech.toLowerCase()}) ${text}`);
+      if (lines.length >= 4) break;
+    }
+    if (lines.length >= 4) break;
+  }
+  if (!lines.length) return null;
+  return {
+    fact: `Dictionary meanings of "${word}" from Wiktionary: ${lines.join(' ')}`,
+    source: {
+      label: `Wiktionary: ${word}`,
+      url: `https://en.wiktionary.org/wiki/${encodeURIComponent(word)}`,
+    },
+  };
+}
+
 async function dictionaryFact(word) {
+  const found = (await freeDictionaryFact(word).catch(() => null)) || (await wiktionaryFact(word));
+  if (found) return found;
+  return {
+    fact:
+      `Dictionary lookup: "${word}" wasn't found in the Free Dictionary or Wiktionary. ` +
+      "Say you couldn't find it in a dictionary. If you explain it anyway, say it's your best " +
+      'guess from similar words, and check the spelling with the user.',
+  };
+}
+
+async function freeDictionaryFact(word) {
   let data;
   try {
     data = await fetchJson(
@@ -459,7 +587,18 @@ export async function lookUp(question) {
     );
   } else if (!math) {
     const subject = wikiSubject(question);
-    if (subject) jobs.push(wikipediaFact(subject));
+    if (subject) {
+      // With no article to go on, the model should say it isn't sure rather
+      // than answer from memory as if it had checked.
+      jobs.push(
+        wikipediaFact(subject).then(
+          (found) =>
+            found || {
+              fact: `Wikipedia lookup: no article was found for "${subject}". If you aren't sure of the answer, say so.`,
+            }
+        )
+      );
+    }
   }
 
   const results = await Promise.allSettled(jobs);
