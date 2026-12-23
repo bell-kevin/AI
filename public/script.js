@@ -16,7 +16,7 @@ const SYSTEM_PROMPT =
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
 // Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-23r';
+const ASSET_VERSION = '2026-12-23s';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
@@ -712,6 +712,12 @@ function timeLeft(samples, done, total) {
   return minutes > 60 ? 'over an hour left' : `about ${minutes} min left`;
 }
 
+// The conversation is kept in this browser for a week, up to its last 60
+// messages.
+const CONVERSATION_KEY = 'ai-assistant-conversation';
+const CONVERSATION_DAYS = 7;
+const CONVERSATION_MAX_ENTRIES = 60;
+
 class ChatBot {
   constructor() {
     // Ready ahead of time, so a download can run with the screen off.
@@ -726,7 +732,66 @@ class ChatBot {
     this.initializeTheme();
     this.messageHistory = [];
     this.isTyping = false;
+    this.restoreConversation();
     this.loadIfSaved();
+  }
+
+  // ---------- Keeping the conversation ----------
+  //
+  // The conversation is saved in this browser, so it comes back when the page
+  // reloads, for example after a phone's browser closed the tab to free
+  // memory. The trash can button deletes it. Old conversations expire.
+
+  saveConversation() {
+    try {
+      const entries = this.transcript.slice(-CONVERSATION_MAX_ENTRIES);
+      localStorage.setItem(
+        CONVERSATION_KEY,
+        JSON.stringify({ savedAt: Date.now(), entries, chat: this.chatHistory.slice(-CONVERSATION_MAX_ENTRIES) })
+      );
+    } catch {
+      // Private browsing or a full storage can refuse; the chat still works.
+    }
+  }
+
+  // Remember a shown message: { sender, text, markdown, sources, calculation }.
+  remember(entry) {
+    this.transcript.push({ ...entry, at: Date.now() });
+    this.saveConversation();
+  }
+
+  restoreConversation() {
+    this.transcript = [];
+    let saved = null;
+    try {
+      saved = JSON.parse(localStorage.getItem(CONVERSATION_KEY) || 'null');
+    } catch {
+      saved = null;
+    }
+    if (!saved || !Array.isArray(saved.entries) || Date.now() - saved.savedAt > CONVERSATION_DAYS * 86400000) {
+      this.forgetConversation();
+      return;
+    }
+    if (!saved.entries.length) return;
+    this.showMessagesContainer();
+    for (const entry of saved.entries) {
+      const bubble = this.addMessage(entry.markdown ? '' : String(entry.text || ''), entry.sender === 'user' ? 'user' : 'bot');
+      if (entry.markdown) bubble.innerHTML = renderMarkdown(String(entry.text || ''));
+      const time = bubble.parentElement.querySelector('.message-time');
+      if (time && entry.at) time.textContent = this.formatTime(new Date(entry.at));
+      if (entry.sender !== 'user') this.addSources(bubble, entry.sources, entry.calculation);
+    }
+    this.transcript = saved.entries;
+    this.chatHistory = Array.isArray(saved.chat) ? saved.chat : [];
+  }
+
+  forgetConversation() {
+    this.transcript = [];
+    try {
+      localStorage.removeItem(CONVERSATION_KEY);
+    } catch {
+      // Nothing saved to remove.
+    }
   }
 
   // When the model is already saved on this device, start loading it as soon
@@ -883,6 +948,7 @@ class ChatBot {
       const early = await this.lookUp(message).catch(() => null);
       if (early && early.quickAnswer && this.waitingForModel) {
         this.addMessage(message, 'user');
+        this.remember({ sender: 'user', text: message });
         this.showQuickAnswer(message, early);
         this.keepTypingIndicatorLast();
         return;
@@ -906,6 +972,7 @@ class ChatBot {
 
     // Add user message
     this.addMessage(message, 'user');
+    this.remember({ sender: 'user', text: message });
 
     // Clear input
     this.messageInput.value = '';
@@ -987,6 +1054,7 @@ class ChatBot {
       bubble.innerHTML = renderMarkdown(reply);
       this.addSources(bubble, sources, calculation);
       this.chatHistory.push({ role: 'user', content: message }, { role: 'assistant', content: reply });
+      this.remember({ sender: 'bot', text: reply, markdown: true, sources, calculation });
       this.isTyping = false;
       this.handleInputChange();
     } catch (error) {
@@ -995,7 +1063,9 @@ class ChatBot {
       this.hideTypingIndicator();
       this.isTyping = false;
       this.handleInputChange();
-      this.addMessage(error.userMessage || 'Sorry, I encountered an error. Please try again.', 'bot');
+      const text = error.userMessage || 'Sorry, I encountered an error. Please try again.';
+      this.addMessage(text, 'bot');
+      this.remember({ sender: 'bot', text });
       if (!error.userMessage) {
         this.showToast('Error', error.message, 'error');
       }
@@ -1436,6 +1506,13 @@ class ChatBot {
       { role: 'user', content: message },
       { role: 'assistant', content: lookup.quickAnswer }
     );
+    this.remember({
+      sender: 'bot',
+      text: lookup.quickAnswer,
+      markdown: true,
+      sources: lookup.sources,
+      calculation: lookup.calculation,
+    });
   }
 
   // Keep "Getting the AI ready..." under the newest message.
@@ -1567,6 +1644,7 @@ class ChatBot {
       this.messages.innerHTML = '';
       this.messageHistory = [];
       this.chatHistory = [];
+      this.forgetConversation();
       this.messagesContainer.classList.remove('visible');
       this.welcomeSection.classList.remove('hidden');
       this.showToast('Success', 'Conversation cleared', 'success');
