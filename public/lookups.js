@@ -1542,7 +1542,7 @@ async function articleAnswer(page, subject, question) {
   }
   if (!EXPLAIN_QUESTION.test(question)) return { text: summaryOf(page.extract) };
   const opening = summaryOf(page.extract, 450, 1000);
-  if (!CAUSE_QUESTION.test(question)) return { text: opening };
+  if (!CAUSE_QUESTION.test(question) || asksAboutAnotherEvent(question, page.title)) return { text: opening };
   const first = sentencesOf(page.extract)[0] || '';
   const cause = causeSentences(page.extract);
   if (cause) return { text: cause.startsWith(first) ? cause : `${first}\n\n${cause}` };
@@ -1562,6 +1562,29 @@ async function articleAnswer(page, subject, question) {
     text: `${first}\n\n${inSection}\n\n${fromSectionLine(page.title, section.name)}`,
     fromSection: section.name,
   };
+}
+
+// "Why did World War I end?" asks why it ended, but the article's cause
+// sentences say why it began, so the opening stays. When the article is about
+// that very event ("Sinking of the Titanic" for "why did the Titanic sink"),
+// its causes are what was asked.
+const OTHER_EVENTS = [
+  ['end', 'ended', 'ending', 'ends', 'finish', 'finished', 'over'],
+  ['lose', 'lost', 'loss', 'losing', 'defeat', 'defeated'],
+  ['win', 'won', 'winning', 'victory'],
+  ['surrender', 'surrendered'],
+  ['fail', 'failed', 'failure'],
+  ['fall', 'fell', 'fallen'],
+  ['sink', 'sank', 'sunk', 'sinking'],
+  ['collapse', 'collapsed'],
+  ['die', 'died', 'death'],
+];
+function asksAboutAnotherEvent(question, title) {
+  const asked = question.toLowerCase().split(/[^a-z]+/);
+  const titleWords = title.toLowerCase().split(/[^a-z]+/);
+  return OTHER_EVENTS.some(
+    (group) => group.some((w) => asked.includes(w)) && !group.some((w) => titleWords.includes(w))
+  );
 }
 
 const fromSectionLine = (title, name) => `That's from the ${name} part of Wikipedia's article on ${title}.`;
