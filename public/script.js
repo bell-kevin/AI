@@ -16,7 +16,7 @@ const SYSTEM_PROMPT =
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
 // Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-24d';
+const ASSET_VERSION = '2026-12-24e';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files

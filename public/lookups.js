@@ -14,15 +14,27 @@
 const LOOKUP_TIMEOUT_MS = 5000;
 const LOCATION_TIMEOUT_MS = 10000;
 
-async function fetchJson(url) {
+async function fetchJsonOnce(url, timeout) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), LOOKUP_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeout);
   try {
     const response = await fetch(url, { signal: controller.signal });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return await response.json();
   } finally {
     clearTimeout(timer);
+  }
+}
+
+// One more try, with longer to wait, when a lookup times out or the
+// connection drops. In slow mode the model loading into memory keeps the
+// phone busy enough for a first try to run out of time.
+async function fetchJson(url) {
+  try {
+    return await fetchJsonOnce(url, LOOKUP_TIMEOUT_MS);
+  } catch (err) {
+    if (/HTTP \d/.test(String(err))) throw err;
+    return fetchJsonOnce(url, LOOKUP_TIMEOUT_MS * 2);
   }
 }
 
@@ -459,10 +471,7 @@ async function geocodeName(name) {
   const url =
     'https://geocoding-api.open-meteo.com/v1/search?count=10&language=en&format=json&name=' +
     encodeURIComponent(name);
-  // One more try if the connection drops, since a missed place means no weather.
-  const data = await fetchJson(url).catch((err) =>
-    /HTTP \d/.test(String(err)) ? Promise.reject(err) : fetchJson(url)
-  );
+  const data = await fetchJson(url);
   return data.results || [];
 }
 
@@ -599,6 +608,9 @@ async function weatherFact(question) {
           "like \"Salt Lake City, Utah\". The place may well exist, so never say it doesn't. Don't guess the weather."
         : 'Weather lookup: the location is unknown because the browser did not share it. ' +
           'Ask the user which city they mean. Don\'t guess the weather.',
+      answer: place
+        ? `I couldn't find "${place}". Try the city's full name, like "weather in Salt Lake City, Utah".`
+        : 'I couldn\'t get your location. Try asking with a city, like "weather in Ogden, Utah".',
     };
   }
   const fahrenheit = usesFahrenheit();
@@ -722,17 +734,17 @@ function clockTime(localTime) {
 async function sunFact(question) {
   const place = placeFromQuestion(question);
   const location = place ? await geocode(place) : await deviceLocation();
+  const noPlace = place
+    ? `I couldn't find "${place}". Try the city's full name, like "When is sunset in Salt Lake City, Utah?"`
+    : 'I couldn\'t get your location. Try asking with a city, like "When is sunset in Ogden, Utah?"';
   if (!location) {
     return {
       fact: place
         ? `Sun times lookup: "${place}" couldn't be matched to a place. Ask the user for the city's name. Don't guess the times.`
         : "Sun times lookup: the browser didn't share the location. Ask the user which city they mean. Don't guess the times.",
       // Answered right away, so nobody waits on the model just to be asked for a city.
-      quick: isSimpleSunQuestion(question)
-        ? place
-          ? `I couldn't find "${place}". Try the city's full name, like "When is sunset in Salt Lake City, Utah?"`
-          : 'I couldn\'t get your location. Try asking with a city, like "When is sunset in Ogden, Utah?"'
-        : null,
+      quick: isSimpleSunQuestion(question) ? noPlace : null,
+      answer: noPlace,
     };
   }
   const data = await fetchJson(
@@ -1168,6 +1180,20 @@ export function wikiSubject(question) {
   return null;
 }
 
+// A name or topic alone, like "thomas edison" or "berlin wall": looked up only
+// when an article has exactly that title. Greetings and thanks aren't topics.
+const SMALL_TALK =
+  /^(hi|hey|hello|yo|thanks|thank you|thanks a lot|ok|okay|yes|no|yeah|yep|nope|sure|cool|nice|great|good|awesome|bye|goodbye|good (morning|afternoon|evening|night|job)|never ?mind|sounds good|of course|no thanks|got it|lol|haha|test|testing|help|more|continue|go on|why|how)$/i;
+
+export function bareTopic(question) {
+  const q = question.trim().replace(/[?.!]+$/, '');
+  const words = q.split(/\s+/);
+  if (words.length < 2 || words.length > 5) return null;
+  if (!/^[a-z][a-z.'’ -]*$/i.test(q) || SMALL_TALK.test(q) || NOT_FACTUAL.test(q)) return null;
+  if (/^(?:who|what|which|when|where|why|how|is|are|was|were|do|does|did|can|could|will|would|should)\b/i.test(q)) return null;
+  return q;
+}
+
 // "Who is Dallin H. Oaks?" or "What was the Berlin Wall?", with nothing more asked.
 const PLAIN_FACT_QUESTION = /^(?:who|what)(?:\s+(?:is|was|are|were)|'s)\s+(?:the\s+|a\s+|an\s+)?([^?!,]+?)[?.!]*$/i;
 
@@ -1220,7 +1246,7 @@ const EXPLAIN_QUESTION = /^(?:please\s+|can you\s+)?(?:explain|describe|tell me 
 const DETAIL_QUESTION =
   /^(?:how\s+(?:many|much|old|tall|big|long|far|deep|high|fast)|when|where|which|whose|did|does|do|is|are|was|were|can|could|will|would|has|have|had)\b/i;
 
-async function wikipediaFact(subject, question = '') {
+async function wikipediaFact(subject, question = '', { exact = false } = {}) {
   const url =
     'https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&origin=*' +
     '&generator=search&gsrlimit=3&prop=extracts|info&inprop=url&exintro=1&explaintext=1' +
@@ -1232,9 +1258,18 @@ async function wikipediaFact(subject, question = '') {
     (p) =>
       p.extract &&
       !/may (also )?refer to:?$/i.test(p.extract.trim()) &&
-      articleMatches(subject, p.title, p.extract)
+      (exact
+        ? sameName(p.title, subject) || articleMatches(subject, p.title, '')
+        : articleMatches(subject, p.title, p.extract))
   );
   if (!page) return null;
+  if (exact) {
+    return {
+      fact: `Wikipedia article "${page.title}": ${page.extract.replace(/\s+/g, ' ').trim()}`,
+      quick: summaryOf(page.extract),
+      source: { kind: 'Facts', label: `Wikipedia: ${page.title}`, url: page.fullurl },
+    };
+  }
   return {
     fact: `Wikipedia article "${page.title}": ${page.extract.replace(/\s+/g, ' ').trim()}`,
     // Only when the article is plainly the one asked about.
@@ -1341,6 +1376,7 @@ export async function lookUp(question) {
         sources: [],
         calculation: null,
         quickAnswer: null,
+        readyAnswer: "I couldn't load today's exchange rate just now. Please ask again in a minute.",
       };
     }
   }
@@ -1375,7 +1411,10 @@ export async function lookUp(question) {
     jobs.push(
       sunFact(question).catch((err) => {
         console.warn('Sun times lookup failed', err);
-        return { fact: "Sun times lookup: the times couldn't be loaded right now. Tell the user. Don't guess them." };
+        return {
+          fact: "Sun times lookup: the times couldn't be loaded right now. Tell the user. Don't guess them.",
+          answer: "I couldn't load the sunrise and sunset times just now. Please ask again in a minute.",
+        };
       })
     );
   } else if (isWeatherQuestion(question)) {
@@ -1385,6 +1424,7 @@ export async function lookUp(question) {
         console.warn('Weather lookup failed', err);
         return {
           fact: "Weather lookup: the forecast couldn't be loaded right now. Tell the user you can't get the weather at the moment. Don't guess it.",
+          answer: "I couldn't load the forecast just now. Please ask again in a minute.",
         };
       })
     );
@@ -1403,6 +1443,9 @@ export async function lookUp(question) {
             }
         )
       );
+    } else if (bareTopic(question)) {
+      // "usa civil war" is the American Civil War.
+      jobs.push(wikipediaFact(namesUnitedStates(bareTopic(question)), question, { exact: true }));
     }
   }
 
