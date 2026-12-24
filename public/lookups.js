@@ -399,7 +399,8 @@ function placeFrom(text) {
     .replace(/^the\s+/i, '')
     .replace(/[\s,.]+$/, '')
     .trim();
-  if (!place || TIME_WORDS.test(place) || /^(my|our|your|me|you|us|home|here|there|where|the moment|near|around|outside|like|right|currently|in|for|at|on)\b/i.test(place)) {
+  // "Christmas Day" is a day, not Christmas, Florida.
+  if (!place || TIME_WORDS.test(place) || holidayIn(place) || /^(my|our|your|me|you|us|home|here|there|where|the moment|near|around|outside|like|right|currently|in|for|at|on)\b/i.test(place)) {
     return null;
   }
   return place;
@@ -585,6 +586,12 @@ function weekendDays(dates) {
 // Which forecast day the question is about: 0 today, 1 tomorrow, or a weekday.
 function dayAsked(question, dates) {
   if (/\btomorrow\b/i.test(question)) return 1;
+  // "on Christmas Day", when it's within the week of forecast.
+  const holiday = holidayIn(question);
+  if (holiday) {
+    const index = dates.indexOf(holiday);
+    if (index >= 0) return index;
+  }
   const named = question.match(/\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/i);
   if (named) {
     const index = dates.findIndex(
@@ -842,6 +849,19 @@ const HOLIDAYS = [
   { name: 'Christmas Eve', match: /christmas\s*eve|xmas\s*eve/, ...fixed(11, 24) },
   { name: 'Christmas', match: /christmas(\s*day)?|xmas/, ...fixed(11, 25) },
 ];
+
+// The date of the next holiday named in the text, as "2026-12-25", or null.
+function holidayIn(text) {
+  const q = text.toLowerCase().replace(/['’]/g, '');
+  const holiday = HOLIDAYS.find((h) => new RegExp(`\\b(?:${h.match.source})\\b`).test(q));
+  if (!holiday) return null;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  let date = holiday.date(today.getFullYear());
+  if (date < today) date = holiday.date(today.getFullYear() + 1);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
 
 const PLAIN_HOLIDAY_WORDS =
   /\b(when|whens|is|was|what|whats|day|date|does|do|fall|falls|land|lands|on|this|next|last|year|years|the|how|many|days|until|till|til|left|to|before|it|in|for|of|and|away|far|us|please|tell|me|20\d\d)\b/gi;
@@ -1495,6 +1515,7 @@ export function followUpQuestion(question, previous) {
   // Weather and sun times: another day, or another place.
   if (isWeatherQuestion(prev) || isSunQuestion(prev)) {
     if (TIME_PHRASE.test(more)) return tidy(`${prev.replace(TIME_IN_QUESTION, '')} ${more}`);
+    if (holidayIn(more)) return tidy(`${prev.replace(TIME_IN_QUESTION, '')} on ${more.replace(/^on\s+/i, '')}`);
     const place = more.replace(/^(?:in|for|at)\s+/i, '');
     if (placeFrom(place)) {
       const old = placeFromQuestion(prev);
