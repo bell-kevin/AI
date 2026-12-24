@@ -14,15 +14,27 @@
 const LOOKUP_TIMEOUT_MS = 5000;
 const LOCATION_TIMEOUT_MS = 10000;
 
-async function fetchJson(url) {
+async function fetchJsonOnce(url, timeout) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), LOOKUP_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeout);
   try {
     const response = await fetch(url, { signal: controller.signal });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return await response.json();
   } finally {
     clearTimeout(timer);
+  }
+}
+
+// One more try, with longer to wait, when a lookup times out or the
+// connection drops. In slow mode the model loading into memory keeps the
+// phone busy enough for a first try to run out of time.
+async function fetchJson(url) {
+  try {
+    return await fetchJsonOnce(url, LOOKUP_TIMEOUT_MS);
+  } catch (err) {
+    if (/HTTP \d/.test(String(err))) throw err;
+    return fetchJsonOnce(url, LOOKUP_TIMEOUT_MS * 2);
   }
 }
 
@@ -44,11 +56,11 @@ export function dateFact(now = new Date()) {
 // from the device's clock.
 export function dateTimeAnswer(question, now = new Date()) {
   const q = question.trim().toLowerCase().replace(/['’]/g, '').replace(/[?.!]+$/, '');
-  if (/^(what|whats)( is)? (the )?(current )?time( is it)?( now| right now)?$|^what time is it( now| right now)?$/.test(q)) {
+  if (/^(what|whats)( is)? (the )?(current )?time( is it)?( now| right now)?$|^what time is it( now| right now)?$|^(the )?(current )?time( now| right now)?$/.test(q)) {
     return `It's ${now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}.`;
   }
   if (
-    /^(what|whats)( is)? (the |todays )?date( today)?$|^what day is (it|today)( today)?$|^what is today$|^whats today$|^(what|whats)( is)? today(s date)?$/.test(q)
+    /^(what|whats)( is)? (the |todays )?date( today)?$|^what day is (it|today)( today)?$|^what is today$|^whats today$|^(what|whats)( is)? today(s date)?$|^(the |todays )?date( today)?$|^(what )?day( is it)?( today)?$|^today$/.test(q)
   ) {
     return `Today is ${now.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}.`;
   }
@@ -170,7 +182,7 @@ function normalizeMath(text) {
   s = s.replace(/\$(?=\d)/g, '');
   // "15% of 90" and "a 20% tip on 45" both mean multiply.
   s = s.replace(/(\d+(?:\.\d+)?)\s*(?:%|percent)\s+(?:tip\s+)?(?:of|on)\s+/g, '$1%*');
-  s = s.replace(/\bsquare root of\s+(\d+(?:\.\d+)?)/g, 'sqrt($1)');
+  s = s.replace(/\b(?:square root of|sqrt|square root)\s+(\d+(?:\.\d+)?)/g, 'sqrt($1)');
   s = s.replace(/(\d+(?:\.\d+)?)\s+squared\b/g, '$1^2');
   s = s.replace(/(\d+(?:\.\d+)?)\s+cubed\b/g, '$1^3');
   for (const [pattern, replacement] of WORD_OPERATORS) s = s.replace(pattern, replacement);
@@ -387,7 +399,8 @@ function placeFrom(text) {
     .replace(/^the\s+/i, '')
     .replace(/[\s,.]+$/, '')
     .trim();
-  if (!place || TIME_WORDS.test(place) || /^(my|our|your|me|you|us|home|here|there|where|the moment|near|around|outside|like|right|currently|in|for|at|on)\b/i.test(place)) {
+  // "Christmas Day" is a day, not Christmas, Florida.
+  if (!place || TIME_WORDS.test(place) || holidayIn(place) || /^(my|our|your|me|you|us|home|here|there|where|the moment|near|around|outside|like|right|currently|in|for|at|on)\b/i.test(place)) {
     return null;
   }
   return place;
@@ -459,10 +472,7 @@ async function geocodeName(name) {
   const url =
     'https://geocoding-api.open-meteo.com/v1/search?count=10&language=en&format=json&name=' +
     encodeURIComponent(name);
-  // One more try if the connection drops, since a missed place means no weather.
-  const data = await fetchJson(url).catch((err) =>
-    /HTTP \d/.test(String(err)) ? Promise.reject(err) : fetchJson(url)
-  );
+  const data = await fetchJson(url);
   return data.results || [];
 }
 
@@ -576,6 +586,12 @@ function weekendDays(dates) {
 // Which forecast day the question is about: 0 today, 1 tomorrow, or a weekday.
 function dayAsked(question, dates) {
   if (/\btomorrow\b/i.test(question)) return 1;
+  // "on Christmas Day", when it's within the week of forecast.
+  const holiday = holidayIn(question);
+  if (holiday) {
+    const index = dates.indexOf(holiday);
+    if (index >= 0) return index;
+  }
   const named = question.match(/\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/i);
   if (named) {
     const index = dates.findIndex(
@@ -599,6 +615,9 @@ async function weatherFact(question) {
           "like \"Salt Lake City, Utah\". The place may well exist, so never say it doesn't. Don't guess the weather."
         : 'Weather lookup: the location is unknown because the browser did not share it. ' +
           'Ask the user which city they mean. Don\'t guess the weather.',
+      answer: place
+        ? `I couldn't find "${place}". Try the city's full name, like "weather in Salt Lake City, Utah".`
+        : 'I couldn\'t get your location. Try asking with a city, like "weather in Ogden, Utah".',
     };
   }
   const fahrenheit = usesFahrenheit();
@@ -671,6 +690,7 @@ async function weatherFact(question) {
   for (const i of [asked, ...weekend]) if (i > 2 && !shownDays.includes(days[i])) shownDays.push(days[i]);
   return {
     quick: isSimpleWeatherQuestion(question) ? quick : null,
+    answer: quick,
     fact:
       `Weather for ${where} from Open-Meteo. ` +
       `Right now: ${WEATHER_CODES[c.weather_code] || 'mixed weather'}, ` +
@@ -721,17 +741,17 @@ function clockTime(localTime) {
 async function sunFact(question) {
   const place = placeFromQuestion(question);
   const location = place ? await geocode(place) : await deviceLocation();
+  const noPlace = place
+    ? `I couldn't find "${place}". Try the city's full name, like "When is sunset in Salt Lake City, Utah?"`
+    : 'I couldn\'t get your location. Try asking with a city, like "When is sunset in Ogden, Utah?"';
   if (!location) {
     return {
       fact: place
         ? `Sun times lookup: "${place}" couldn't be matched to a place. Ask the user for the city's name. Don't guess the times.`
         : "Sun times lookup: the browser didn't share the location. Ask the user which city they mean. Don't guess the times.",
       // Answered right away, so nobody waits on the model just to be asked for a city.
-      quick: isSimpleSunQuestion(question)
-        ? place
-          ? `I couldn't find "${place}". Try the city's full name, like "When is sunset in Salt Lake City, Utah?"`
-          : 'I couldn\'t get your location. Try asking with a city, like "When is sunset in Ogden, Utah?"'
-        : null,
+      quick: isSimpleSunQuestion(question) ? noPlace : null,
+      answer: noPlace,
     };
   }
   const data = await fetchJson(
@@ -754,6 +774,7 @@ async function sunFact(question) {
   else quick = `${when[0].toUpperCase()}${when.slice(1)} ${inPlace}, sunrise is at **${rise}** and sunset is at **${set}**.`;
   return {
     quick: isSimpleSunQuestion(question) ? quick : null,
+    answer: quick,
     fact: `Sun times for ${location.label} from Open-Meteo, in local time: sunrise ${rise}, sunset ${set} ${when}.`,
     source: {
       kind: location.label === 'your location' ? 'Sun times for your location' : `Sun times for ${location.label}`,
@@ -829,6 +850,19 @@ const HOLIDAYS = [
   { name: 'Christmas', match: /christmas(\s*day)?|xmas/, ...fixed(11, 25) },
 ];
 
+// The date of the next holiday named in the text, as "2026-12-25", or null.
+function holidayIn(text) {
+  const q = text.toLowerCase().replace(/['’]/g, '');
+  const holiday = HOLIDAYS.find((h) => new RegExp(`\\b(?:${h.match.source})\\b`).test(q));
+  if (!holiday) return null;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  let date = holiday.date(today.getFullYear());
+  if (date < today) date = holiday.date(today.getFullYear() + 1);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
 const PLAIN_HOLIDAY_WORDS =
   /\b(when|whens|is|was|what|whats|day|date|does|do|fall|falls|land|lands|on|this|next|last|year|years|the|how|many|days|until|till|til|left|to|before|it|in|for|of|and|away|far|us|please|tell|me|20\d\d)\b/gi;
 
@@ -836,8 +870,14 @@ export function holidayAnswer(question, now = new Date()) {
   const q = question.toLowerCase().replace(/['’]/g, '');
   const holiday = HOLIDAYS.find((h) => new RegExp(`\\b(?:${h.match.source})\\b`).test(q));
   if (!holiday) return null;
-  // Only "when is it" questions; "What do people eat at Thanksgiving?" goes on.
-  if (!/\b(when|whens|what day|what date|which day|how many days|how long|how far|days until|days till|days left)\b/.test(q)) return null;
+  const rest = q
+    .replace(new RegExp(holiday.match.source, 'g'), ' ')
+    .replace(PLAIN_HOLIDAY_WORDS, ' ')
+    .replace(/[\s?.!,]/g, '');
+  // Only "when is it" questions, or the name alone ("thanksgiving", "easter
+  // 2027"); "What do people eat at Thanksgiving?" goes on.
+  const nameOnly = rest === '' && question.length <= 40;
+  if (!nameOnly && !/\b(when|whens|what day|what date|which day|how many days|how long|how far|days until|days till|days left)\b/.test(q)) return null;
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const named = q.match(/\b(20\d\d)\b/);
   let year = named ? Number(named[1]) : today.getFullYear();
@@ -854,10 +894,6 @@ export function holidayAnswer(question, now = new Date()) {
   if (days === 0) text = `${holiday.name} is today, ${shown}.`;
   else if (days < 0) text = `${holiday.name} was on **${shown}**.`;
   else text = `${holiday.name} is on **${shown}**, ${days === 1 ? 'tomorrow' : `${days} days from now`}.`;
-  const rest = q
-    .replace(new RegExp(holiday.match.source, 'g'), ' ')
-    .replace(PLAIN_HOLIDAY_WORDS, ' ')
-    .replace(/[\s?.!,]/g, '');
   return {
     quick: rest === '' && question.length <= 80 ? text : null,
     fact: `Holiday: ${text.replace(/\*\*/g, '')} It falls on ${holiday.rule}.`,
@@ -957,6 +993,7 @@ async function currencyFact(question, asked) {
   const plain = question.length <= 80 && !/\b(why|should|will|history|trend|forecast|predict|best|cheapest|fee|fees|bank)\b/i.test(question);
   return {
     quick: plain ? `${line}\n\nThat's at the European Central Bank's rate from ${day}: 1 ${from} = ${rate} ${to}.` : null,
+    answer: `${line}\n\nThat's at the European Central Bank's rate from ${day}: 1 ${from} = ${rate} ${to}.`,
     fact: `Exchange rate from the European Central Bank (${data.date}): 1 ${from} = ${rate} ${to}, so ${money(amount, from)} = ${money(result, to)}. Banks and card companies usually charge a little more.`,
     calculation: `${money(amount, from)} × ${rate} = ${money(result, to)}`,
     source: { kind: 'Exchange rate', label: 'Frankfurter (European Central Bank)', url: 'https://frankfurter.dev/' },
@@ -972,6 +1009,9 @@ export function wordFromQuestion(question) {
     /^what is the (?:meaning|definition) of (?:the word )?["“']?([a-z][a-z' -]{0,30}?)["”']?$/i,
     /^(?:define|meaning of|definition of) (?:the word )?["“']?([a-z][a-z' -]{0,30}?)["”']?$/i,
     /^what is (?:a|an) ["“']([a-z][a-z' -]{0,30}?)["”']$/i,
+    // "ephemeral meaning", "whats ephemeral mean", "what does ephemeral means"
+    /^["“']?([a-z][a-z'-]{0,30})["”']? (?:meaning|definition|means|defined)$/i,
+    /^(?:what'?s|what is|what does) (?:the word )?["“']?([a-z][a-z'-]{0,30})["”']? means?$/i,
   ];
   for (const pattern of patterns) {
     const match = q.match(pattern);
@@ -1100,27 +1140,61 @@ function namesUnitedStates(text) {
 const ANSWER_WORDS =
   /\s+(?:(?:the\s+)?(?:core|main|key|biggest|underlying|root|real|basic)\s+)?(?:problems?|issues?|causes?|reasons?|effects?|impacts?|consequences?|significance|importance|history|summary|overview|basics|meaning|purpose|results?|outcomes?|in (?:simple|plain) (?:terms|english|words)|simply|briefly|in detail)$/i;
 
+// The same words when they come first: "Core problem for the usa civil war",
+// "What was the main cause of the civil war?"
+const ANSWER_WORDS_FIRST =
+  /^(?:(?:what|which)\s+(?:is|was|are|were)\s+|what's\s+)?(?:the\s+)?(?:(?:core|main|key|biggest|underlying|root|real|basic|primary|major|central)\s+)?(?:problems?|issues?|causes?|reasons?|effects?|impacts?|consequences?|significance|importance|history|summary|overview|results?|outcomes?|purpose)\s+(?:of|for|behind|in|with|from|that (?:caused|started|led to))\s+(?:the\s+)?(.+)$/i;
+
+// "Why did the US civil war start?" is about the war. "Why did Rome fall?"
+// is about the fall of Rome.
+const WHY_EVENT =
+  /^(?:why|how)\s+did\s+(?:the\s+)?(.+?)\s+(start|begin|happen|occur|break out|end|fall|collapse)$/i;
+
+function trimAnswerWords(subject) {
+  for (let i = 0; i < 3 && ANSWER_WORDS.test(subject); i++) subject = subject.replace(ANSWER_WORDS, '');
+  return subject.trim();
+}
+
 // The subject to look up, or null when the question isn't a factual one.
 export function wikiSubject(question) {
-  const q = namesUnitedStates(question.trim().replace(/[?.!]+$/, ''));
+  let q = namesUnitedStates(question.trim().replace(/[?.!]+$/, ''));
   // "Tell me about X" asks for facts even though it says "me".
   const tell = q.match(/^(?:please\s+|can you\s+)?(?:tell me about|explain|describe)\s+(?:the\s+)?(.+)$/i);
   if (tell) {
     if (NOT_FACTUAL.test(tell[1])) return null;
-    let subject = tell[1];
-    for (let i = 0; i < 3 && ANSWER_WORDS.test(subject); i++) subject = subject.replace(ANSWER_WORDS, '');
-    return subject.trim().length >= 2 ? subject.trim() : null;
+    const first = tell[1].match(ANSWER_WORDS_FIRST);
+    const subject = trimAnswerWords(first ? first[1] : tell[1]);
+    return subject.length >= 2 ? subject : null;
   }
   if (NOT_FACTUAL.test(q)) return null;
+  const first = q.match(ANSWER_WORDS_FIRST);
+  if (first) {
+    const subject = trimAnswerWords(first[1]);
+    return subject.length >= 2 ? subject : null;
+  }
+  const why = q.match(WHY_EVENT);
+  if (why) return /^(fall|collapse)$/i.test(why[2]) ? `fall of ${why[1]}` : why[1];
+  // "usa civil war core problem": a topic with no question word, followed by
+  // what kind of answer is wanted.
+  if (!/^(?:who|what|which|when|where|why|how)\b/i.test(q) && ANSWER_WORDS.test(q) && q.split(/\s+/).length <= 8) {
+    const subject = trimAnswerWords(q);
+    return subject.length >= 2 ? subject : null;
+  }
   // The date and time come from the device, not Wikipedia.
   if (/^what (time|day|date|year|month) is it\b/i.test(q)) return null;
   const patterns = [
+    // "What about Abraham Lincoln?" with nothing before it to follow up on.
+    /^(?:what|how)\s+about\s+(?:the\s+)?([a-z].*)$/i,
     /^(?:who|what)\s+(?:is|was|are|were)\s+(?:the\s+)?(.+)$/i,
     /^(?:who|what)'s\s+(?:the\s+)?(.+)$/i,
     /^(?:where|when)\s+(?:is|was|are|were|did|does|do)\s+(?:the\s+)?(.+)$/i,
     /^how\s+(?:old|tall|big|long|far|many \w+|much \w+)\s+(?:is|was|are|were|does|did)\s+(?:the\s+)?(.+)$/i,
+    // "How many people died in the civil war?", "how many people live in Utah"
+    /^how\s+(?:many|much)\s+(?:\w+\s+){1,2}?(?:died|were killed|was killed|fought|served|lived|live|were|are)\s+(?:in|at|during|on|from)\s+(?:the\s+)?(.+)$/i,
     /^(?:who|what|which|when|where)\s+(.+)$/i,
   ];
+  // "What about 20?" with nothing to follow up on isn't a topic.
+  if (/^(?:what|how)\s+about\s+(?![a-z])/i.test(q)) return null;
   for (const pattern of patterns) {
     const match = q.match(pattern);
     if (match) {
@@ -1132,18 +1206,32 @@ export function wikiSubject(question) {
   return null;
 }
 
+// A name or topic alone, like "thomas edison" or "berlin wall": looked up only
+// when an article has exactly that title. Greetings and thanks aren't topics.
+const SMALL_TALK =
+  /^(hi|hey|hello|yo|thanks|thank you|thanks a lot|ok|okay|yes|no|yeah|yep|nope|sure|cool|nice|great|good|awesome|bye|goodbye|good (morning|afternoon|evening|night|job)|never ?mind|sounds good|of course|no thanks|got it|lol|haha|test|testing|help|more|continue|go on|why|how)$/i;
+
+export function bareTopic(question) {
+  const q = question.trim().replace(/[?.!]+$/, '');
+  const words = q.split(/\s+/);
+  if (words.length < 2 || words.length > 5) return null;
+  if (!/^[a-z][a-z.'’ -]*$/i.test(q) || SMALL_TALK.test(q) || NOT_FACTUAL.test(q)) return null;
+  if (/^(?:who|what|which|when|where|why|how|is|are|was|were|do|does|did|can|could|will|would|should)\b/i.test(q)) return null;
+  return q;
+}
+
 // "Who is Dallin H. Oaks?" or "What was the Berlin Wall?", with nothing more asked.
 const PLAIN_FACT_QUESTION = /^(?:who|what)(?:\s+(?:is|was|are|were)|'s)\s+(?:the\s+|a\s+|an\s+)?([^?!,]+?)[?.!]*$/i;
 
 // The article's first sentences, cut at a sentence end after about 300
 // characters. A period after one capital letter ("Dallin H. Oaks") isn't one.
-function summaryOf(extract) {
+function summaryOf(extract, atLeast = 160, atMost = 600) {
   const text = extract.replace(/\s+/g, ' ').trim();
   const ends = [...text.matchAll(/(?<![A-Z]|\b[A-Z][a-z]|\b(?:St|Mt|Dr|Mr|Mrs|Ms|Jr|Sr|U\.S))[.!?](?=\s+[A-Z(]|$)/g)].map(
     (m) => m.index + 1
   );
-  const cut = ends.find((end) => end >= 160) || ends[ends.length - 1] || text.length;
-  return text.slice(0, Math.min(cut, 600)).trim();
+  const cut = ends.find((end) => end >= atLeast) || ends[ends.length - 1] || text.length;
+  return text.slice(0, Math.min(cut, atMost)).trim();
 }
 
 // Middle initials don't count, so "Edsger Dijkstra" is the article
@@ -1179,31 +1267,121 @@ export function articleMatches(subject, title, extract) {
 
 // "Explain the civil war" or "Why did Rome fall?" needs more than a summary
 // line, or the model fills the gaps from memory and can get them wrong.
-const EXPLAIN_QUESTION = /^(?:please\s+|can you\s+)?(?:explain|describe|tell me about|why|how)\b|\b(cause|causes|caused|reason|reasons|history|significance)\b/i;
+const EXPLAIN_QUESTION = /^(?:please\s+|can you\s+)?(?:explain|describe|tell me about|why|how)\b|\b(cause|causes|caused|reason|reasons|problems?|issues?|history|significance|effects?|impacts?|consequences?|led to)\b/i;
 
-async function wikipediaFact(subject, question = '') {
+const DETAIL_QUESTION =
+  /^(?:how\s+(?:many|much|old|tall|big|long|far|deep|high|fast)|when|where|which|whose|did|does|do|is|are|was|were|can|could|will|would|has|have|had)\b/i;
+
+// Words a sentence can use for what was asked: "died" is also "dead",
+// "deaths", "killed" and "casualties".
+const SAME_MEANING = [
+  ['die', 'died', 'dead', 'death', 'deaths', 'killed', 'casualties', 'fatalities'],
+  ['live', 'lived', 'lives', 'population', 'inhabitants', 'residents', 'people'],
+  ['born', 'birth'],
+  ['tall', 'height', 'high', 'elevation'],
+  ['long', 'length'],
+  ['big', 'area', 'size', 'large'],
+  ['old', 'age', 'aged'],
+  ['far', 'distance'],
+  ['fought', 'served', 'soldiers', 'troops'],
+  ['start', 'started', 'began', 'begin', 'beginning', 'broke'],
+  ['end', 'ended', 'ending', 'surrendered'],
+];
+// "How many people died" asks about deaths, so "people" doesn't have to be there.
+const DETAIL_STOPWORDS = new Set([
+  ...LOOKUP_STOPWORDS,
+  ...'many much people there were have had has can could will would get got total'.split(' '),
+]);
+
+// The article's sentence that answers a detail question, quoted, or null.
+// "How many" questions need a number in the sentence.
+function detailAnswer(page, subject, question) {
+  const subjectWords = new Set(plainName(subject).split(' '));
+  const asked = plainName(question)
+    .split(' ')
+    .filter((w) => w.length > 2 && !DETAIL_STOPWORDS.has(w) && !subjectWords.has(w) && w !== 'many' && w !== 'much');
+  if (!asked.length) return null;
+  const wanted = asked.map((w) => SAME_MEANING.find((group) => group.includes(w)) || [w]);
+  // "How many" and "when" questions need a number (a count or a year) in the sentence.
+  const needsNumber = /^(?:how\s+(?:many|much|old|tall|big|long|far|deep|high|fast)|when)\b/i.test(question.trim());
+  const text = page.extract.replace(/\s+/g, ' ').trim();
+  // Sentence ends, as in summaryOf: "U.S." or "Robert E. Lee" doesn't end one.
+  const ends = [...text.matchAll(/(?<![A-Z]|\b[A-Z][a-z]|\b(?:St|Mt|Dr|Mr|Mrs|Ms|Jr|Sr|U\.S))[.!?](?=\s+[A-Z(]|$)/g)].map(
+    (m) => m.index + 1
+  );
+  const sentences = ends.map((end, i) => text.slice(i ? ends[i - 1] : 0, end).trim());
+  let best = null;
+  let bestScore = 0;
+  for (const sentence of sentences) {
+    const lower = ` ${sentence.toLowerCase()} `;
+    if (needsNumber && !/\d/.test(sentence)) continue;
+    const score = wanted.filter((group) => group.some((w) => new RegExp(`\\b${w}`).test(lower))).length;
+    if (score > bestScore) {
+      best = sentence.trim();
+      bestScore = score;
+    }
+  }
+  // Every part of what was asked has to be in the sentence.
+  if (!best || bestScore < wanted.length) return null;
+  return `${best}\n\nThat's from Wikipedia's article on ${page.title}.`;
+}
+
+// In the US, "the civil war" is the American one; Wikipedia's best match for
+// it is the article about civil wars in general.
+const US_MEANING = { 'civil war': 'American Civil War', 'the civil war': 'American Civil War' };
+
+async function wikipediaFact(subject, question = '', { exact = false } = {}) {
+  subject = US_MEANING[subject.trim().toLowerCase()] || subject;
   const url =
     'https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&origin=*' +
     '&generator=search&gsrlimit=3&prop=extracts|info&inprop=url&exintro=1&explaintext=1' +
-    `&exsentences=${EXPLAIN_QUESTION.test(question) ? 8 : 3}&redirects=1&gsrsearch=` +
+    // A question after one detail gets the article's whole opening, since a
+    // number like how many died can be at its end.
+    (DETAIL_QUESTION.test(question.trim()) ? '' : `&exsentences=${EXPLAIN_QUESTION.test(question) ? 8 : 3}`) +
+    '&redirects=1&gsrsearch=' +
     encodeURIComponent(subject);
   const data = await fetchJson(url);
   const pages = ((data.query && data.query.pages) || []).sort((a, b) => a.index - b.index);
+  // An article with exactly the name asked about comes first, so "abraham
+  // lincoln" is the president and not "Abraham Lincoln: Vampire Hunter".
+  pages.sort((a, b) => sameName(b.title, subject) - sameName(a.title, subject));
   const page = pages.find(
     (p) =>
       p.extract &&
       !/may (also )?refer to:?$/i.test(p.extract.trim()) &&
-      articleMatches(subject, p.title, p.extract)
+      (exact
+        ? sameName(p.title, subject) || articleMatches(subject, p.title, '')
+        : articleMatches(subject, p.title, p.extract))
   );
   if (!page) return null;
+  if (exact) {
+    return {
+      fact: `Wikipedia article "${page.title}": ${page.extract.replace(/\s+/g, ' ').trim()}`,
+      quick: summaryOf(page.extract),
+      source: { kind: 'Facts', label: `Wikipedia: ${page.title}`, url: page.fullurl },
+    };
+  }
   return {
-    fact: `Wikipedia article "${page.title}": ${page.extract.replace(/\s+/g, ' ').trim()}`,
+    // At most about 3,000 characters, so a long opening still leaves the model
+    // room for the conversation and its answer.
+    fact: `Wikipedia article "${page.title}": ${summaryOf(page.extract, 2400, 3000)}`,
     // Only when the article is plainly the one asked about.
     quick:
       PLAIN_FACT_QUESTION.test(question.trim()) &&
       sameName(page.title, question.trim().match(PLAIN_FACT_QUESTION)[1])
         ? summaryOf(page.extract)
         : null,
+    // The article's own opening, for the small model, which tends to garble
+    // what it reads: asked about the Civil War's cause, the 0.8B had the
+    // Union fighting to keep slavery.
+    // A question after one detail ("How many died in the Civil War?") gets the
+    // article's sentence that says it, when one plainly does; otherwise it
+    // goes to the model.
+    answer: DETAIL_QUESTION.test(question.trim())
+      ? detailAnswer(page, subject, question)
+      : EXPLAIN_QUESTION.test(question)
+        ? summaryOf(page.extract, 450, 1000)
+        : summaryOf(page.extract),
     source: { kind: 'Facts', label: `Wikipedia: ${page.title}`, url: page.fullurl },
   };
 }
@@ -1219,12 +1397,13 @@ const DATE_CUE =
 
 // Words that can be in a calculation question without asking anything else.
 const MATH_WORDS =
-  /\b(what|whats|what's|is|calculate|compute|work out|how much|solve|equals?|a|an|the|tip|on|of|percent|plus|minus|times|divided|multiplied|by|over|squared|cubed|to|power|square|root|sqrt|please|x)\b/gi;
+  /\b(what|whats|what's|is|calculate|compute|work out|how much|solve|equals?|a|an|the|tip|on|of|percent|plus|minus|times|divided|multiplied|by|over|squared|cubed|to|power|square|root|sqrt|please|x|dollars?|bucks)\b/gi;
 
 export function isOnlyMath(question) {
   return (
     question
       .toLowerCase()
+      .replace(/(\d)\s*x\s*(?=\d)/g, '$1 ')
       .replace(MATH_WORDS, ' ')
       .replace(/[\d\s.,$%+\-*/^()×÷=?!]/g, '') === ''
   );
@@ -1236,11 +1415,20 @@ export async function lookUp(question) {
   // A finished answer for a plain question, which the page shows without
   // waiting for the model.
   let quickAnswer = null;
+  // A finished answer from the looked-up facts for any question about them,
+  // which the page shows in place of the small model's answer.
+  let readyAnswer = null;
 
   // Holiday dates are worked out here, from each holiday's rule.
   const holiday = holidayAnswer(question);
   if (holiday) {
-    return { facts: [dateFact(), holiday.fact], sources: [], calculation: holiday.calculation, quickAnswer: holiday.quick };
+    return {
+      facts: [dateFact(), holiday.fact],
+      sources: [],
+      calculation: holiday.calculation,
+      quickAnswer: holiday.quick,
+      readyAnswer: holiday.fact.replace(/^Holiday: /, ''),
+    };
   }
 
   // Date and time questions are answered from the device's clock.
@@ -1268,7 +1456,13 @@ export async function lookUp(question) {
   if (currency) {
     try {
       const found = await currencyFact(question, currency);
-      return { facts: [found.fact], sources: [found.source], calculation: found.calculation, quickAnswer: found.quick };
+      return {
+        facts: [found.fact],
+        sources: [found.source],
+        calculation: found.calculation,
+        quickAnswer: found.quick,
+        readyAnswer: found.answer,
+      };
     } catch (err) {
       console.warn('Exchange rate lookup failed', err);
       return {
@@ -1276,6 +1470,7 @@ export async function lookUp(question) {
         sources: [],
         calculation: null,
         quickAnswer: null,
+        readyAnswer: "I couldn't load today's exchange rate just now. Please ask again in a minute.",
       };
     }
   }
@@ -1296,7 +1491,7 @@ export async function lookUp(question) {
     const result = math.split(' = ').pop();
     // Money gets cents: "$9.10", not "9.1".
     const value = Number(result.replace(/,/g, ''));
-    const shown = /\$/.test(question) && Number.isFinite(value)
+    const shown = /\$|\b(dollars?|bucks)\b/i.test(question) && Number.isFinite(value)
       ? `$${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
       : result;
     quickAnswer = `The answer is **${shown}**.`;
@@ -1310,7 +1505,10 @@ export async function lookUp(question) {
     jobs.push(
       sunFact(question).catch((err) => {
         console.warn('Sun times lookup failed', err);
-        return { fact: "Sun times lookup: the times couldn't be loaded right now. Tell the user. Don't guess them." };
+        return {
+          fact: "Sun times lookup: the times couldn't be loaded right now. Tell the user. Don't guess them.",
+          answer: "I couldn't load the sunrise and sunset times just now. Please ask again in a minute.",
+        };
       })
     );
   } else if (isWeatherQuestion(question)) {
@@ -1320,6 +1518,7 @@ export async function lookUp(question) {
         console.warn('Weather lookup failed', err);
         return {
           fact: "Weather lookup: the forecast couldn't be loaded right now. Tell the user you can't get the weather at the moment. Don't guess it.",
+          answer: "I couldn't load the forecast just now. Please ask again in a minute.",
         };
       })
     );
@@ -1338,6 +1537,9 @@ export async function lookUp(question) {
             }
         )
       );
+    } else if (bareTopic(question)) {
+      // "usa civil war" is the American Civil War.
+      jobs.push(wikipediaFact(namesUnitedStates(bareTopic(question)), question, { exact: true }));
     }
   }
 
@@ -1347,6 +1549,7 @@ export async function lookUp(question) {
       facts.push(result.value.fact);
       if (result.value.source) sources.push(result.value.source);
       if (result.value.quick) quickAnswer = result.value.quick;
+      if (result.value.answer) readyAnswer = result.value.answer;
     } else if (result.status === 'rejected') {
       console.warn('Lookup failed', result.reason);
     }
@@ -1354,5 +1557,105 @@ export async function lookUp(question) {
   // Give the date when the question is about time, or when a looked-up fact
   // (like "is the current president") depends on today's date.
   if (DATE_CUE.test(question) || sources.length) facts.unshift(dateFact());
-  return { facts, sources, calculation, quickAnswer };
+  return { facts, sources, calculation, quickAnswer, readyAnswer };
+}
+
+// ---------- Follow-up questions ----------
+
+// "What about tomorrow?" after a weather question, or "what about yen?" after
+// a currency one, written out in full so it gets the same lookup: "What's the
+// weather tomorrow". Null when the question isn't such a follow-up.
+const FOLLOW_UP = /^(?:(?:and|ok|okay|so|but)\s+)?(?:(?:what|how)\s+about|and)\s+(.+?)[?.!]*$/i;
+const TIME_PHRASE = new RegExp(
+  `^(?:(?:for|on)\\s+)?(?:today|tonight|now|right now|tomorrow(?:\\s+(?:morning|afternoon|evening|night))?|(?:this|the|next)\\s+weekend|(?:this|next)?\\s*${WEEKDAYS})$`,
+  'i'
+);
+const TIME_IN_QUESTION = new RegExp(
+  `\\s*\\b(?:(?:for|on)\\s+)?(?:today|tonight|right now|now|tomorrow(?:\\s+(?:morning|afternoon|evening|night))?|(?:this|the|next)\\s+weekend|(?:this|next)?\\s*${WEEKDAYS})\\b`,
+  'gi'
+);
+const NOT_A_FOLLOW_UP = /^(you|yourself|me|us|it|that|this|them|him|her|then|now then)$/i;
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const tidy = (text) => text.replace(/\s+/g, ' ').trim();
+
+export function followUpQuestion(question, previous) {
+  if (!previous) return null;
+  const match = question.trim().match(FOLLOW_UP);
+  if (!match) return null;
+  const more = match[1].trim();
+  const prev = previous.trim().replace(/[?.!]+$/, '');
+  if (!more) return null;
+
+  // Weather and sun times: another day, or another place.
+  if (isWeatherQuestion(prev) || isSunQuestion(prev)) {
+    if (TIME_PHRASE.test(more)) return tidy(`${prev.replace(TIME_IN_QUESTION, '')} ${more}`);
+    if (holidayIn(more)) return tidy(`${prev.replace(TIME_IN_QUESTION, '')} on ${more.replace(/^on\s+/i, '')}`);
+    const place = more.replace(/^(?:in|for|at)\s+/i, '');
+    if (placeFrom(place)) {
+      const old = placeFromQuestion(prev);
+      const base = old
+        ? prev.replace(new RegExp(`\\s*\\b(?:in|for|at|near|around)?\\s*${escapeRegExp(old)}`, 'i'), '')
+        : prev;
+      return tidy(`${base} in ${place}`);
+    }
+    return null;
+  }
+  if (NOT_A_FOLLOW_UP.test(more)) return null;
+
+  // Word meanings: another word.
+  if (wordFromQuestion(prev)) {
+    return /^[a-z][a-z'-]{0,30}$/i.test(more) ? `What does ${more} mean?` : null;
+  }
+
+  // Holidays: another holiday.
+  if (holidayAnswer(prev)) {
+    const other = more.toLowerCase().replace(/['’]/g, '');
+    return HOLIDAYS.some((h) => new RegExp(`\\b(?:${h.match.source})\\b`).test(other)) ? `When is ${more}?` : null;
+  }
+
+  // Money: another amount ("50"), another currency ("yen"), or both.
+  const money = currencyQuestion(prev);
+  if (money) {
+    const amount = more.match(/^\$?(\d[\d,]*(?:\.\d+)?)$/);
+    if (amount) return `Convert ${amount[1]} ${money.from} to ${money.to}`;
+    // "50 pounds": a new amount in its own currency, into the same one as before.
+    if (/\d/.test(more)) return currencyQuestion(`${more} to ${money.to}`) ? `Convert ${more} to ${money.to}` : null;
+    const target = more.replace(/^(?:in|to|into)\s+/i, '');
+    const asTarget = currencyQuestion(`1 ${money.from} to ${target}`);
+    return asTarget && asTarget.to !== money.from ? `Convert ${money.amount} ${money.from} to ${target}` : null;
+  }
+
+  // Units: another amount ("20"), or another amount and unit ("20 km").
+  const unit = unitConversion(prev);
+  if (unit) {
+    if (/^-?\d[\d,]*(?:\.\d+)?$/.test(more)) return prev.replace(/-?\d[\d,]*(?:\.\d+)?/, more);
+    if (unitConversion(more)) return more;
+    const asked = `${more} to ${unit.to}`;
+    return unitConversion(asked) ? asked : null;
+  }
+
+  // Math: a new sum, or a new number in the last one ("what about 20%").
+  if (mathFact(prev)) {
+    if (mathFact(more)) return more;
+    const number = more.match(/^(-?\d[\d,]*(?:\.\d+)?)\s*(%|percent)?$/i);
+    if (!number) return null;
+    if (number[2] && /\d\s*(?:%|percent)/i.test(prev)) {
+      return prev.replace(/-?\d[\d,]*(?:\.\d+)?(?=\s*(?:%|percent))/i, number[1]);
+    }
+    const numbers = [...prev.matchAll(/-?\d[\d,]*(?:\.\d+)?/g)];
+    const last = numbers[numbers.length - 1];
+    return last ? prev.slice(0, last.index) + number[1] + prev.slice(last.index + last[0].length) : null;
+  }
+
+  // Wikipedia: another subject ("what about Abraham Lincoln").
+  if (bareTopic(prev)) return more;
+  const subject = wikiSubject(prev);
+  if (subject) {
+    const thing = more.replace(/^the\s+/i, '');
+    const written = namesUnitedStates(prev);
+    const at = written.toLowerCase().indexOf(subject.toLowerCase());
+    if (at >= 0) return written.slice(0, at) + thing + written.slice(at + subject.length);
+    return `What is ${thing}?`;
+  }
+  return null;
 }
