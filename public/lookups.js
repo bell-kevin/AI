@@ -1100,18 +1100,46 @@ function namesUnitedStates(text) {
 const ANSWER_WORDS =
   /\s+(?:(?:the\s+)?(?:core|main|key|biggest|underlying|root|real|basic)\s+)?(?:problems?|issues?|causes?|reasons?|effects?|impacts?|consequences?|significance|importance|history|summary|overview|basics|meaning|purpose|results?|outcomes?|in (?:simple|plain) (?:terms|english|words)|simply|briefly|in detail)$/i;
 
+// The same words when they come first: "Core problem for the usa civil war",
+// "What was the main cause of the civil war?"
+const ANSWER_WORDS_FIRST =
+  /^(?:(?:what|which)\s+(?:is|was|are|were)\s+|what's\s+)?(?:the\s+)?(?:(?:core|main|key|biggest|underlying|root|real|basic|primary|major|central)\s+)?(?:problems?|issues?|causes?|reasons?|effects?|impacts?|consequences?|significance|importance|history|summary|overview|results?|outcomes?|purpose)\s+(?:of|for|behind|in|with|from|that (?:caused|started|led to))\s+(?:the\s+)?(.+)$/i;
+
+// "Why did the US civil war start?" is about the war. "Why did Rome fall?"
+// is about the fall of Rome.
+const WHY_EVENT =
+  /^(?:why|how)\s+did\s+(?:the\s+)?(.+?)\s+(start|begin|happen|occur|break out|end|fall|collapse)$/i;
+
+function trimAnswerWords(subject) {
+  for (let i = 0; i < 3 && ANSWER_WORDS.test(subject); i++) subject = subject.replace(ANSWER_WORDS, '');
+  return subject.trim();
+}
+
 // The subject to look up, or null when the question isn't a factual one.
 export function wikiSubject(question) {
-  const q = namesUnitedStates(question.trim().replace(/[?.!]+$/, ''));
+  let q = namesUnitedStates(question.trim().replace(/[?.!]+$/, ''));
   // "Tell me about X" asks for facts even though it says "me".
   const tell = q.match(/^(?:please\s+|can you\s+)?(?:tell me about|explain|describe)\s+(?:the\s+)?(.+)$/i);
   if (tell) {
     if (NOT_FACTUAL.test(tell[1])) return null;
-    let subject = tell[1];
-    for (let i = 0; i < 3 && ANSWER_WORDS.test(subject); i++) subject = subject.replace(ANSWER_WORDS, '');
-    return subject.trim().length >= 2 ? subject.trim() : null;
+    const first = tell[1].match(ANSWER_WORDS_FIRST);
+    const subject = trimAnswerWords(first ? first[1] : tell[1]);
+    return subject.length >= 2 ? subject : null;
   }
   if (NOT_FACTUAL.test(q)) return null;
+  const first = q.match(ANSWER_WORDS_FIRST);
+  if (first) {
+    const subject = trimAnswerWords(first[1]);
+    return subject.length >= 2 ? subject : null;
+  }
+  const why = q.match(WHY_EVENT);
+  if (why) return /^(fall|collapse)$/i.test(why[2]) ? `fall of ${why[1]}` : why[1];
+  // "usa civil war core problem": a topic with no question word, followed by
+  // what kind of answer is wanted.
+  if (!/^(?:who|what|which|when|where|why|how)\b/i.test(q) && ANSWER_WORDS.test(q) && q.split(/\s+/).length <= 8) {
+    const subject = trimAnswerWords(q);
+    return subject.length >= 2 ? subject : null;
+  }
   // The date and time come from the device, not Wikipedia.
   if (/^what (time|day|date|year|month) is it\b/i.test(q)) return null;
   const patterns = [
@@ -1179,7 +1207,7 @@ export function articleMatches(subject, title, extract) {
 
 // "Explain the civil war" or "Why did Rome fall?" needs more than a summary
 // line, or the model fills the gaps from memory and can get them wrong.
-const EXPLAIN_QUESTION = /^(?:please\s+|can you\s+)?(?:explain|describe|tell me about|why|how)\b|\b(cause|causes|caused|reason|reasons|history|significance)\b/i;
+const EXPLAIN_QUESTION = /^(?:please\s+|can you\s+)?(?:explain|describe|tell me about|why|how)\b|\b(cause|causes|caused|reason|reasons|problems?|issues?|history|significance|effects?|impacts?|consequences?|led to)\b/i;
 
 async function wikipediaFact(subject, question = '') {
   const url =
