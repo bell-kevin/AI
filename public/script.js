@@ -14,9 +14,10 @@ const SYSTEM_PROMPT =
   'Even then, keep it under about 200 words. ' +
   'Never make up facts, names, numbers or dates. When looked-up facts are given, ' +
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
-// Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
+// Wikipedia, weather, alerts, air quality, earthquakes, books, history,
+// dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-24k';
+const ASSET_VERSION = '2026-12-24l';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
@@ -795,6 +796,12 @@ const COMPUTER_PEOPLE = [
   'Who is Bill Gates?', 'Who was John Backus?',
 ];
 const OTHER_TIPS = [
+  [
+    'Any weather alerts near me?', 'How is the air quality today?', 'What happened on this day in history?',
+    'Who wrote The Hobbit?', 'Any earthquakes near me?', "What's the UV index today?",
+    'What books did Mark Twain write?', 'Any earthquakes in the world this week?', 'Who wrote Pride and Prejudice?',
+    'What happened on July 4?', 'What books did Agatha Christie write?', 'Who wrote Frankenstein?',
+  ],
   [
     'When is Easter?', "When is Mother's Day?", 'When is the Fourth of July?', 'When is Memorial Day?',
     'When is Halloween?', 'When is Labor Day?', "When is Valentine's Day?", 'When is Pioneer Day?',
