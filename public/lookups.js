@@ -1550,10 +1550,13 @@ async function articleAnswer(page, subject, question) {
   if (CAUSE_HINT.test(opening)) return { text: opening };
   const section = await articleSection(page.title, ['causes', 'origins', 'background', 'prelude', 'history']);
   if (!section) return { text: opening };
-  // Only a sentence that names a cause: one that merely says "led to" can
-  // come from deep in the section and read out of place, so otherwise the
-  // section's own opening.
-  const inSection = causeSentences(section.text) || summaryOf(section.text, 300, 800);
+  // A sentence that names a cause, or the opening of a section that is
+  // about causes. A Background section's opening can be about something
+  // else: for "why did the Titanic sink" it was about the ship's size, while
+  // the article's own opening says it struck an iceberg.
+  const inSection =
+    causeSentences(section.text) || (/^(?:causes?|origins?)\b/i.test(section.name) ? summaryOf(section.text, 300, 800) : null);
+  if (!inSection) return { text: opening };
   return {
     text: `${first}\n\n${inSection}\n\n${fromSectionLine(page.title, section.name)}`,
     fromSection: section.name,
