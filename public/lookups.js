@@ -1493,7 +1493,11 @@ async function wikipediaArticle(subject, question = '', { exact = false } = {}) 
     fact:
       `Wikipedia article "${page.title}": ${summaryOf(page.extract, 2400, 3000)}` +
       (answer.fromSection ? `\n\nFrom its section "${answer.fromSection}": ${answer.text}` : '') +
-      (answer.sectionFact ? `\n\nFrom its section "${answer.sectionFact.name}": ${answer.sectionFact.text}` : ''),
+      (answer.sectionFact ? `\n\nFrom its section "${answer.sectionFact.name}": ${answer.sectionFact.text}` : '') +
+      // The ending can be past the 3,000 characters the 2B otherwise gets.
+      (answer.passageFact && !summaryOf(page.extract, 2400, 3000).includes(answer.passageFact)
+        ? `\n\nWhat the article says about this: ${answer.passageFact}`
+        : ''),
     // Only when the article is plainly the one asked about.
     quick:
       PLAIN_FACT_QUESTION.test(question.trim()) &&
@@ -1550,7 +1554,16 @@ async function articleAnswer(page, subject, question) {
   }
   if (!EXPLAIN_QUESTION.test(question)) return { text: summaryOf(page.extract) };
   const opening = summaryOf(page.extract, 450, 1000);
-  if (!CAUSE_QUESTION.test(question) || asksAboutAnotherEvent(question, page.title)) return { text: opening };
+  // "How did World War I end?" asks about the ending too.
+  if (!CAUSE_QUESTION.test(question) && !asksAboutAnotherEvent(question, page.title)) return { text: opening };
+  if (asksAboutAnotherEvent(question, page.title)) {
+    // "Why did World War I end?": the sentences about the ending, from
+    // further down the opening, with the first sentence to say what it is.
+    const ending = outcomePassage(page.extract, question, page.title);
+    if (!ending) return { text: opening };
+    const firstSentence = sentencesOf(page.extract)[0] || '';
+    return { text: `${firstSentence}\n\n${ending}`, passageFact: ending };
+  }
   const first = sentencesOf(page.extract)[0] || '';
   const cause = debatedCause(page.extract) || causeSentences(page.extract);
   if (cause) return { text: cause.startsWith(first) ? cause : `${first}\n\n${cause}` };
@@ -1600,6 +1613,64 @@ function asksAboutAnotherEvent(question, title) {
   return OTHER_EVENTS.some(
     (group) => group.some((w) => asked.includes(w)) && !group.some((w) => titleWords.includes(w))
   );
+}
+
+// The sentences of an article's opening about the outcome a question asks
+// about, like how a war ended, or null. The sentence that plainly says it
+// ended ("the war ended with the Armistice of 11 November 1918", "Saigon fell
+// to the PAVN, marking the war's end") comes first; a passing mention near
+// the top ("the complete withdrawal of US forces in 1973") counts only when
+// there is no such sentence. The three sentences before it say how it came to
+// that, and one or two after it that tell how it was settled are kept.
+// Sentences that plainly say it ended, best first: "the war ended with the
+// Armistice", "Saigon fell to the PAVN, marking the war's end", "The war in
+// Europe concluded with...". A plain "ended with" is the fallback, since it
+// can be about something else ("civil wars, which ended with all three
+// countries becoming communist").
+const PLAIN_ENDINGS = [
+  /\b(?:the|this|that) (?:war|conflict|fighting)\b[^.,;]{0,30}\b(?:ended|ends|concluded)\b|\b(?:war|conflict)'s end\b|\b(?:marking|marked) the end\b|\bcame to an end\b|\bbrought (?:the war |it )?to an end\b|\bconcluded with\b/i,
+  /\bended (?:with|in)\b/i,
+];
+// After the ending sentence, the next ones that tell how it was settled:
+// "Japan announced its unconditional surrender on 15 August".
+const SETTLED = /\b(?:armistice|armistices|surrender\w*|ceasefire|abdicated)\b/i;
+export function outcomePassage(extract, question, title = '') {
+  const asked = question.toLowerCase().split(/[^a-z]+/);
+  const group = OTHER_EVENTS.find((words) => words.some((w) => asked.includes(w)));
+  if (!group) return null;
+  // Why a side lost or won a war is told by how the war ended.
+  const isEnd = group[0] === 'end' || (/\bwar\b/i.test(title) && ['lose', 'win', 'surrender'].includes(group[0]));
+  const groupWords = new RegExp(`\\b(?:${group.join('|')})\\b`, 'i');
+  const sentences = sentencesOf(extract);
+  // The first sentence gives the dates ("28 July 1914 – 11 November 1918"),
+  // not how it ended.
+  let at = -1;
+  if (isEnd) {
+    for (const ending of PLAIN_ENDINGS) {
+      at = sentences.findIndex((sentence, i) => i > 0 && ending.test(sentence));
+      if (at > 0) break;
+    }
+  } else {
+    const mentions = sentences.map((sentence, i) => (i > 0 && groupWords.test(sentence) ? i : -1)).filter((i) => i > 0);
+    if (mentions.length) at = mentions[0];
+  }
+  if (at < 1) return null;
+  const passage = [];
+  for (let i = Math.max(1, at - 3); i <= at; i++) passage.push(sentences[i]);
+  if (isEnd) {
+    const after = sentences.slice(at + 1, at + 3);
+    const last = after.map((sentence) => SETTLED.test(sentence)).lastIndexOf(true);
+    passage.push(...after.slice(0, last + 1));
+  }
+  // A lead-in sentence that leans on the one before it ("That month, Germany
+  // launched a spring offensive") reads oddly first, so it goes. So do lead-in
+  // sentences past about 1,100 characters in all.
+  while (
+    passage[0] !== sentences[at] &&
+    (/^(?:That|This|These|Those|Such|Later that|Earlier that|The same|However|But|Still|Meanwhile|Moreover|Also|Instead)\b/.test(passage[0]) || passage.join(' ').length > 1100)
+  )
+    passage.shift();
+  return passage.join(' ');
 }
 
 const fromSectionLine = (title, name) => `That's from the ${name} part of Wikipedia's article on ${title}.`;
