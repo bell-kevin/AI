@@ -1189,6 +1189,8 @@ export function wikiSubject(question) {
     /^(?:who|what)'s\s+(?:the\s+)?(.+)$/i,
     /^(?:where|when)\s+(?:is|was|are|were|did|does|do)\s+(?:the\s+)?(.+)$/i,
     /^how\s+(?:old|tall|big|long|far|many \w+|much \w+)\s+(?:is|was|are|were|does|did)\s+(?:the\s+)?(.+)$/i,
+    // "How many people died in the civil war?", "how many people live in Utah"
+    /^how\s+(?:many|much)\s+(?:\w+\s+){1,2}?(?:died|were killed|was killed|fought|served|lived|live|were|are)\s+(?:in|at|during|on|from)\s+(?:the\s+)?(.+)$/i,
     /^(?:who|what|which|when|where)\s+(.+)$/i,
   ];
   // "What about 20?" with nothing to follow up on isn't a topic.
@@ -1270,11 +1272,68 @@ const EXPLAIN_QUESTION = /^(?:please\s+|can you\s+)?(?:explain|describe|tell me 
 const DETAIL_QUESTION =
   /^(?:how\s+(?:many|much|old|tall|big|long|far|deep|high|fast)|when|where|which|whose|did|does|do|is|are|was|were|can|could|will|would|has|have|had)\b/i;
 
+// Words a sentence can use for what was asked: "died" is also "dead",
+// "deaths", "killed" and "casualties".
+const SAME_MEANING = [
+  ['die', 'died', 'dead', 'death', 'deaths', 'killed', 'casualties', 'fatalities'],
+  ['live', 'lived', 'lives', 'population', 'inhabitants', 'residents', 'people'],
+  ['born', 'birth'],
+  ['tall', 'height', 'high', 'elevation'],
+  ['long', 'length'],
+  ['big', 'area', 'size', 'large'],
+  ['old', 'age', 'aged'],
+  ['far', 'distance'],
+  ['fought', 'served', 'soldiers', 'troops'],
+  ['start', 'started', 'began', 'begin', 'beginning', 'broke'],
+  ['end', 'ended', 'ending', 'surrendered'],
+];
+// "How many people died" asks about deaths, so "people" doesn't have to be there.
+const DETAIL_STOPWORDS = new Set([
+  ...LOOKUP_STOPWORDS,
+  ...'many much people there were have had has can could will would get got total'.split(' '),
+]);
+
+// The article's sentence that answers a detail question, quoted, or null.
+// "How many" questions need a number in the sentence.
+function detailAnswer(page, subject, question) {
+  const subjectWords = new Set(plainName(subject).split(' '));
+  const asked = plainName(question)
+    .split(' ')
+    .filter((w) => w.length > 2 && !DETAIL_STOPWORDS.has(w) && !subjectWords.has(w) && w !== 'many' && w !== 'much');
+  if (!asked.length) return null;
+  const wanted = asked.map((w) => SAME_MEANING.find((group) => group.includes(w)) || [w]);
+  // "How many" and "when" questions need a number (a count or a year) in the sentence.
+  const needsNumber = /^(?:how\s+(?:many|much|old|tall|big|long|far|deep|high|fast)|when)\b/i.test(question.trim());
+  const text = page.extract.replace(/\s+/g, ' ').trim();
+  // Sentence ends, as in summaryOf: "U.S." or "Robert E. Lee" doesn't end one.
+  const ends = [...text.matchAll(/(?<![A-Z]|\b[A-Z][a-z]|\b(?:St|Mt|Dr|Mr|Mrs|Ms|Jr|Sr|U\.S))[.!?](?=\s+[A-Z(]|$)/g)].map(
+    (m) => m.index + 1
+  );
+  const sentences = ends.map((end, i) => text.slice(i ? ends[i - 1] : 0, end).trim());
+  let best = null;
+  let bestScore = 0;
+  for (const sentence of sentences) {
+    const lower = ` ${sentence.toLowerCase()} `;
+    if (needsNumber && !/\d/.test(sentence)) continue;
+    const score = wanted.filter((group) => group.some((w) => new RegExp(`\\b${w}`).test(lower))).length;
+    if (score > bestScore) {
+      best = sentence.trim();
+      bestScore = score;
+    }
+  }
+  // Every part of what was asked has to be in the sentence.
+  if (!best || bestScore < wanted.length) return null;
+  return `${best}\n\nThat's from Wikipedia's article on ${page.title}.`;
+}
+
 async function wikipediaFact(subject, question = '', { exact = false } = {}) {
   const url =
     'https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&origin=*' +
     '&generator=search&gsrlimit=3&prop=extracts|info&inprop=url&exintro=1&explaintext=1' +
-    `&exsentences=${EXPLAIN_QUESTION.test(question) ? 8 : 3}&redirects=1&gsrsearch=` +
+    // A question after one detail gets the article's whole opening, since a
+    // number like how many died can be at its end.
+    (DETAIL_QUESTION.test(question.trim()) ? '' : `&exsentences=${EXPLAIN_QUESTION.test(question) ? 8 : 3}`) +
+    '&redirects=1&gsrsearch=' +
     encodeURIComponent(subject);
   const data = await fetchJson(url);
   const pages = ((data.query && data.query.pages) || []).sort((a, b) => a.index - b.index);
@@ -1298,7 +1357,9 @@ async function wikipediaFact(subject, question = '', { exact = false } = {}) {
     };
   }
   return {
-    fact: `Wikipedia article "${page.title}": ${page.extract.replace(/\s+/g, ' ').trim()}`,
+    // At most about 3,000 characters, so a long opening still leaves the model
+    // room for the conversation and its answer.
+    fact: `Wikipedia article "${page.title}": ${summaryOf(page.extract, 2400, 3000)}`,
     // Only when the article is plainly the one asked about.
     quick:
       PLAIN_FACT_QUESTION.test(question.trim()) &&
@@ -1308,10 +1369,11 @@ async function wikipediaFact(subject, question = '', { exact = false } = {}) {
     // The article's own opening, for the small model, which tends to garble
     // what it reads: asked about the Civil War's cause, the 0.8B had the
     // Union fighting to keep slavery.
-    // A question after one detail ("How many died in the Civil War?") still
-    // goes to the model, since the article's opening may not say it.
+    // A question after one detail ("How many died in the Civil War?") gets the
+    // article's sentence that says it, when one plainly does; otherwise it
+    // goes to the model.
     answer: DETAIL_QUESTION.test(question.trim())
-      ? null
+      ? detailAnswer(page, subject, question)
       : EXPLAIN_QUESTION.test(question)
         ? summaryOf(page.extract, 450, 1000)
         : summaryOf(page.extract),
