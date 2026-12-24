@@ -1667,7 +1667,7 @@ export function outcomePassage(extract, question, title = '') {
   // sentences past about 1,100 characters in all.
   while (
     passage[0] !== sentences[at] &&
-    (/^(?:That|This|These|Those|Such|Later that|Earlier that|The same)\b/.test(passage[0]) || passage.join(' ').length > 1100)
+    (/^(?:That|This|These|Those|Such|Later that|Earlier that|The same|However|But|Still|Meanwhile|Moreover|Also|Instead)\b/.test(passage[0]) || passage.join(' ').length > 1100)
   )
     passage.shift();
   return passage.join(' ');
