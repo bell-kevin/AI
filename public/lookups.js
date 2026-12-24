@@ -1242,7 +1242,11 @@ export function wikiSubject(question) {
   // verb found "Edison light bulb", an article on vintage-style bulbs.
   // "what is the moon made of" is about the Moon, not the article on the
   // saying "the Moon is made of green cheese".
-  const subject = (findWikiSubject(question) || '').replace(LEADING_VERB, '').replace(TRAILING_ASK, '').trim();
+  const subject = (findWikiSubject(question) || '')
+    .replace(/^(?:did|does|do)\s+(?=\S)/i, '')
+    .replace(LEADING_VERB, '')
+    .replace(TRAILING_ASK, '')
+    .trim();
   return subject && namesATopic(subject, question) ? subject : null;
 }
 
@@ -1250,7 +1254,7 @@ const LEADING_VERB =
   /^(?:invented|discovered|painted|wrote|written|built|founded|created|made|designed|composed|directed|sculpted|signed|developed|started|won|killed|shot|assassinated)\s+(?:the\s+|a\s+|an\s+)?(?=\S)/i;
 
 const TRAILING_ASK =
-  /\s+(?:made (?:of|from|out of)|composed of|known for|famous for|used for|good for|located|called|named|like|about|for)$/i;
+  /\s+(?:made (?:of|from|out of)|composed of|known for|famous for|used for|good for|located|called|named|like|about|for|(?:come |came )?from|li(?:ve|ved)|gr(?:ow|ew) up|die|died|born|invent|work|study)$/i;
 
 // Whether a subject names something to look up. "Why did it start?" (it),
 // "what year was it" (year) and "what's the best laptop" (advice) don't.
