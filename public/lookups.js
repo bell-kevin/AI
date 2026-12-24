@@ -1202,9 +1202,14 @@ function trimAnswerWords(subject) {
 // The subject to look up, or null when the question isn't a factual one.
 export function wikiSubject(question) {
   if (SMALL_TALK.test(question.trim().replace(/[?.!]+$/, ''))) return null;
-  const subject = findWikiSubject(question);
+  // "who invented the light bulb" is about the light bulb: a search with the
+  // verb found "Edison light bulb", an article on vintage-style bulbs.
+  const subject = (findWikiSubject(question) || '').replace(LEADING_VERB, '').trim();
   return subject && namesATopic(subject, question) ? subject : null;
 }
+
+const LEADING_VERB =
+  /^(?:invented|discovered|painted|wrote|written|built|founded|created|made|designed|composed|directed|sculpted|signed|developed|started|won|killed|shot|assassinated)\s+(?:the\s+|a\s+|an\s+)?(?=\S)/i;
 
 // Whether a subject names something to look up. "Why did it start?" (it),
 // "what year was it" (year) and "what's the best laptop" (advice) don't.
