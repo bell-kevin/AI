@@ -1565,9 +1565,10 @@ const fromSectionLine = (title, name) => `That's from the ${name} part of Wikipe
 // Questions that ask why something happened, not just to explain it.
 const CAUSE_QUESTION =
   /\b(?:why|cause[sd]?|causing|reasons?|led to|lead to|start(?:ed|s)?|began|begin|trigger(?:ed)?|origins?|issues?|problems?|conflict)\b|\babout(?:\s+what)?\s*\??$/i;
-// A sentence that names a cause.
+// A sentence that names a cause. "The Lost Cause of the Confederacy" is a
+// myth's name, not a cause.
 const CAUSE_SENTENCE =
-  /\b(?:causes?\s+of|caused\s+by|(?:was|were)\s+caused|rooted\s+in|origins?\s+of|(?:main|primary|immediate|root|central|principal|underlying|chief)\s+(?:causes?|reasons?|issues?|conflict))\b/i;
+  /\b(?<!lost\s)(?:causes?\s+of|caused\s+by|(?:was|were)\s+caused|rooted\s+in|origins?\s+of|(?:main|primary|immediate|root|central|principal|underlying|chief)\s+(?:causes?|reasons?|issues?|conflict))\b/i;
 // Wording that says why, though less plainly.
 const CAUSE_HINT = /\b(?:because|due to|led to|leading to|in order to|to preserve|reasons?|resulted from|stemmed from|over whether)\b/i;
 
@@ -1583,7 +1584,9 @@ function sentencesOf(extract) {
 // The first sentence that names a cause and the one after it ("Tensions in
 // the Balkans reached a breaking point..."), or null.
 function causeSentences(extract) {
-  const sentences = sentencesOf(extract);
+  // Within its first dozen sentences: further on, a long opening is about
+  // what happened later, not why it started.
+  const sentences = sentencesOf(extract).slice(0, 12);
   const at = sentences.findIndex((sentence) => CAUSE_SENTENCE.test(sentence));
   if (at < 0) return null;
   const two = `${sentences[at]} ${sentences[at + 1] || ''}`.trim();
