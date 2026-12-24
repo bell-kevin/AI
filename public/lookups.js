@@ -1643,8 +1643,11 @@ function causeSentences(extract) {
 // Null when the cause sentence isn't one of those, or the article names no
 // explanations in its opening.
 const DEBATED = /\b(?:debated?|debates|disputed?|disagree(?:ment)?|no consensus|not reached a consensus|controvers(?:y|ial)|elusive|unclear|uncertain)\b/i;
+// A sentence that announces the main views: "...classified into two main
+// points of view", "...three main schools of thought". A count or "into" is
+// needed: "the major economic events... aggregate interpretations" is not one.
 const VIEWS_ANNOUNCED =
-  /\b(?:two|three|four|several|main|major|principal|competing)\b[^.]*\b(?:theories|views|points of view|schools(?: of thought)?|explanations|camps|interpretations|perspectives)\b/i;
+  /\b(?:classified|divided|grouped|falls?|split)\s+into\b[^.]*\b(?:theories|views|points of view|schools|explanations|camps|interpretations|perspectives|groups)\b|\b(?:two|three|four|several)\s+(?:main\s+|major\s+|broad\s+|competing\s+)?(?:theories|views|points of view|schools(?: of thought)?|explanations|camps|interpretations|perspectives)\b/i;
 const NEXT_VIEW = /^(?:First|The first|Firstly|Second|The second|Secondly|Third|The third|Thirdly|Finally|Lastly)\b/;
 const ARGUED =
   /\b(?:argue|argues|argued|contend|contends|maintain|maintains|attribute|attributes|blame|blames|see|sees|emphasi[sz]e|emphasi[sz]es)\b[^.]*\b(?:caus\w*|led to|resulted|triggered|transformed|responsible)\b/i;
