@@ -1155,11 +1155,22 @@ async function freeDictionaryFact(word) {
 // ---------- Wikipedia ----------
 
 const NOT_FACTUAL =
-  /\b(you|your|yourself|i|i'm|me|my|mine|we|our|us)\b|\b(write|draft|compose|rewrite|code|program|script|function|debug|poem|story|essay|email|letter|joke|translate|summari[sz]e|list some|ideas|recipe|plan)\b/i;
+  /\b(you|your|yourself|(?<!\bwar )i|i'm|me|my|mine|we|our|us)\b|\b(write|draft|compose|rewrite|code|program|script|function|debug|poem|story|essay|email|letter|joke|translate|summari[sz]e|list some|ideas|recipe|plan)\b/i;
 
 // "usa", "U.S." and "us civil war" all mean the United States. Done before
 // the "us" check below, which is otherwise about the person asking.
+const ABBREVIATIONS = [
+  [/\b(?:ww ?(?:1|i)|wwi|world war (?:one|1))\b/gi, 'World War I'],
+  [/\b(?:ww ?(?:2|ii)|wwii|world war (?:two|2))\b/gi, 'World War II'],
+  [/\bmlk\b/gi, 'Martin Luther King Jr.'],
+  [/\bjfk\b/gi, 'John F. Kennedy'],
+  [/\bfdr\b/gi, 'Franklin D. Roosevelt'],
+  [/\bnyc\b/gi, 'New York City'],
+  [/\bu\.?k\.?(?=\s|$|[,?!])/gi, 'United Kingdom'],
+];
+
 function namesUnitedStates(text) {
+  for (const [pattern, name] of ABBREVIATIONS) text = text.replace(pattern, name);
   return text
     .replace(/\b(?:u\.s\.a\.?|u\.s\.(?=\s|$)|usa)(?=\s|$|[,?!])/gi, 'United States')
     .replace(/\bus(?=\s+(?!and\b|to\b|a\b|an\b|the\b|about\b|with\b|why\b|how\b|what\b|if\b)[a-z])/gi, (m, offset, whole) =>
@@ -1266,6 +1277,8 @@ export function bareTopic(question) {
   if (words.length < 2 || words.length > 5) return null;
   if (!/^[a-z][a-z.'’ -]*$/i.test(q) || SMALL_TALK.test(q) || NOT_FACTUAL.test(q)) return null;
   if (/^(?:who|what|which|when|where|why|how|is|are|was|were|do|does|did|can|could|will|would|should)\b/i.test(q)) return null;
+  // A question word later on ("magna carta signed when") makes it a question.
+  if (/\b(?:who|what|which|when|where|why|how)\b/i.test(q)) return null;
   return namesATopic(q, q) ? q : null;
 }
 
@@ -1316,7 +1329,7 @@ export function articleMatches(subject, title, extract) {
 
 // "Explain the civil war" or "Why did Rome fall?" needs more than a summary
 // line, or the model fills the gaps from memory and can get them wrong.
-const EXPLAIN_QUESTION = /^(?:please\s+|can you\s+)?(?:explain|describe|tell me about|why|how)\b|\b(cause|causes|caused|reason|reasons|problems?|issues?|history|significance|effects?|impacts?|consequences?|led to)\b/i;
+const EXPLAIN_QUESTION = /^(?:please\s+|can you\s+)?(?:explain|describe|tell me about|why|how)\b|\b(cause|causes|caused|reason|reasons|problems?|issues?|history|significance|effects?|impacts?|consequences?|led to|started|start|began|begin|triggered)\b|\babout(?:\s+what)?\s*\??$/i;
 
 const DETAIL_QUESTION =
   /^(?:how\s+(?:many|much|old|tall|big|long|far|deep|high|fast)|when|where|which|whose|did|does|do|is|are|was|were|can|could|will|would|has|have|had)\b/i;
@@ -2006,14 +2019,19 @@ async function bookFact(asked, question) {
 const QUESTION_FILLER = new Set(
   (
     'the a an of in on at to for and or nor is was are were be been being am who whom whose what whats when where which how why ' +
-    'did does do done its it his her their this that these those from by with as about into than then there here any some much many ' +
+    'did does do done its it he she him his her they them their this that these those from by with as about into than then there here any some much many ' +
     'tell explain describe info information facts fact know learn more details detail please quick quickly short brief briefly simple ' +
     'simply basically really actually exactly just like kind sort type ' +
     'core main key biggest underlying root real basic primary major central issue issues problem problems cause causes caused ' +
     'reason reasons effect effects impact impacts result results outcome outcomes significance importance purpose summary overview ' +
     'meaning happened happen happens start started begin began end ended ' +
     // News and "right now" questions aren't in an encyclopedia.
-    'today tonight tomorrow yesterday now currently current latest recent recently news week'
+    'today tonight tomorrow yesterday now currently current latest recent recently news week ' +
+    // What the question asks about the topic, not the topic: "magna carta
+    // signed when?" is about Magna Carta, not a school whose page says "signed".
+    'signed sign written wrote write invented invent discovered discover built build founded found located ' +
+    'born die died dies made make created painted won win lost fought called named used mean means work works ' +
+    'form forms formed come came get got go went say said'
   ).split(' ')
 );
 // Words that name no topic alone: "what year was it" is a follow-up.
@@ -2033,13 +2051,15 @@ export function topicFromQuestion(question) {
       namesUnitedStates(q)
         .replace(/['’]s\b/gi, '')
         .split(/[^A-Za-z0-9]+/)
-        .filter((word) => word.length >= 2 && !QUESTION_FILLER.has(word.toLowerCase()))
+        // "I" stays only as a numeral, as in "World War I".
+        .filter((word) => (word.length >= 2 || /^[IVX]$/.test(word)) && !QUESTION_FILLER.has(word.toLowerCase()))
     ),
   ];
   if (!words.length || words.length > 6) return null;
   if (words.length === 1 && GENERIC_WORDS.has(words[0].toLowerCase())) return null;
   // "When did it end?" or "what year did that happen": about the last answer.
-  if (PRONOUN.test(q) && words.length < 2) return null;
+  // "Photosynthesis, how does it work?" names its topic first.
+  if (PRONOUN.test(q) && words.length < 2 && !q.toLowerCase().startsWith(words[0].toLowerCase())) return null;
   return words.join(' ');
 }
 
