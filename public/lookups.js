@@ -1492,7 +1492,8 @@ async function wikipediaArticle(subject, question = '', { exact = false } = {}) 
     // the article goes with it, so the 2B has it too.
     fact:
       `Wikipedia article "${page.title}": ${summaryOf(page.extract, 2400, 3000)}` +
-      (answer.fromSection ? `\n\nFrom its section "${answer.fromSection}": ${answer.text}` : ''),
+      (answer.fromSection ? `\n\nFrom its section "${answer.fromSection}": ${answer.text}` : '') +
+      (answer.sectionFact ? `\n\nFrom its section "${answer.sectionFact.name}": ${answer.sectionFact.text}` : ''),
     // Only when the article is plainly the one asked about.
     quick:
       PLAIN_FACT_QUESTION.test(question.trim()) &&
@@ -1519,6 +1520,13 @@ async function wikipediaArticle(subject, question = '', { exact = false } = {}) 
 // Causes, Background or History section is looked at too, with two more
 // requests: "who invented the light bulb" is answered there, not in the
 // opening.
+// Whether the 2B answers from the facts (true) or the 0.8B shows the
+// article's own words (false). The page sets it before each lookup.
+let answerModelIsLarge = false;
+export function setAnswerModel({ large }) {
+  answerModelIsLarge = Boolean(large);
+}
+
 async function articleAnswer(page, subject, question) {
   if (DETAIL_QUESTION.test(question.trim())) {
     const found = detailAnswer(page, subject, question);
@@ -1544,7 +1552,7 @@ async function articleAnswer(page, subject, question) {
   const opening = summaryOf(page.extract, 450, 1000);
   if (!CAUSE_QUESTION.test(question) || asksAboutAnotherEvent(question, page.title)) return { text: opening };
   const first = sentencesOf(page.extract)[0] || '';
-  const cause = causeSentences(page.extract);
+  const cause = debatedCause(page.extract) || causeSentences(page.extract);
   if (cause) return { text: cause.startsWith(first) ? cause : `${first}\n\n${cause}` };
   // "...seceded from the Union to preserve the institution of slavery"
   // already says why.
@@ -1557,7 +1565,14 @@ async function articleAnswer(page, subject, question) {
   // the article's own opening says it struck an iceberg.
   const inSection =
     causeSentences(section.text) || (/^(?:causes?|origins?)\b/i.test(section.name) ? summaryOf(section.text, 300, 800) : null);
-  if (!inSection) return { text: opening };
+  if (!inSection) {
+    // The 2B can sum up a cause that no one sentence states ("Vietnam War
+    // why?"), so it gets the section's paragraphs too, as facts. The 0.8B
+    // garbles what it reads, so it shows the opening as before.
+    return answerModelIsLarge
+      ? { text: opening, sectionFact: { name: section.name, text: summaryOf(section.text, 1200, 2000) } }
+      : { text: opening };
+  }
   return {
     text: `${first}\n\n${inSection}\n\n${fromSectionLine(page.title, section.name)}`,
     fromSection: section.name,
@@ -1618,6 +1633,43 @@ function causeSentences(extract) {
   if (at < 0) return null;
   const two = `${sentences[at]} ${sentences[at + 1] || ''}`.trim();
   return two.length <= 700 ? two : sentences[at];
+}
+
+// A cause sentence that only says the causes are debated ("...remain a
+// matter of active debate") answers nothing by itself, so the answer reads on
+// to the sentences that name the leading explanations: "Current mainstream
+// theories may be broadly classified into two main points of view. The first
+// are the demand-driven theories... Second, there are the monetarists...".
+// Null when the cause sentence isn't one of those, or the article names no
+// explanations in its opening.
+const DEBATED = /\b(?:debated?|debates|disputed?|disagree(?:ment)?|no consensus|not reached a consensus|controvers(?:y|ial)|elusive|unclear|uncertain)\b/i;
+// A sentence that announces the main views: "...classified into two main
+// points of view", "...three main schools of thought". A count or "into" is
+// needed: "the major economic events... aggregate interpretations" is not one.
+const VIEWS_ANNOUNCED =
+  /\b(?:classified|divided|grouped|falls?|split)\s+into\b[^.]*\b(?:theories|views|points of view|schools|explanations|camps|interpretations|perspectives|groups)\b|\b(?:two|three|four|several)\s+(?:main\s+|major\s+|broad\s+|competing\s+)?(?:theories|views|points of view|schools(?: of thought)?|explanations|camps|interpretations|perspectives)\b/i;
+const NEXT_VIEW = /^(?:First|The first|Firstly|Second|The second|Secondly|Third|The third|Thirdly|Finally|Lastly)\b/;
+const ARGUED =
+  /\b(?:argue|argues|argued|contend|contends|maintain|maintains|attribute|attributes|blame|blames|see|sees|emphasi[sz]e|emphasi[sz]es)\b[^.]*\b(?:caus\w*|led to|resulted|triggered|transformed|responsible)\b/i;
+function debatedCause(extract) {
+  const sentences = sentencesOf(extract);
+  const at = sentences.slice(0, 12).findIndex((sentence) => CAUSE_SENTENCE.test(sentence));
+  if (at < 0 || !DEBATED.test(sentences[at])) return null;
+  const rest = sentences.slice(at + 1);
+  let views = [];
+  const announced = rest.findIndex((sentence) => VIEWS_ANNOUNCED.test(sentence));
+  if (announced >= 0) {
+    views = [rest[announced], ...rest.slice(announced + 1).filter((sentence) => NEXT_VIEW.test(sentence)).slice(0, 3)];
+    if (views.length < 2) views = [];
+  }
+  if (!views.length) views = rest.filter((sentence) => ARGUED.test(sentence)).slice(0, 2);
+  if (!views.length) return null;
+  let text = sentences[at];
+  for (const view of views) {
+    if (text.length + view.length > 1100) break;
+    text += `\n\n${view}`;
+  }
+  return text === sentences[at] ? null : text;
 }
 
 // The opening paragraphs of an article's first section named like one of

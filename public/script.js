@@ -17,7 +17,7 @@ const SYSTEM_PROMPT =
 // Wikipedia, weather, alerts, air quality, earthquakes, books, history,
 // dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-24s';
+const ASSET_VERSION = '2026-12-24u';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
@@ -1274,6 +1274,8 @@ class ChatBot {
       // "What about tomorrow?" after a weather question is looked up as the
       // weather for tomorrow.
       const asked = lookups.followUpQuestion(message, this.lastLookupQuestion) || message;
+      // The 2B gets more of an article for a cause no one sentence states.
+      if (lookups.setAnswerModel) lookups.setAnswerModel({ large: !this.usesSmallModel() });
       const found = await lookups.lookUp(asked);
       this.lastLookupQuestion =
         found.quickAnswer || found.readyAnswer || found.calculation || found.sources.length ? asked : null;
