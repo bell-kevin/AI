@@ -1190,6 +1190,22 @@ function trimAnswerWords(subject) {
 
 // The subject to look up, or null when the question isn't a factual one.
 export function wikiSubject(question) {
+  if (SMALL_TALK.test(question.trim().replace(/[?.!]+$/, ''))) return null;
+  const subject = findWikiSubject(question);
+  return subject && namesATopic(subject, question) ? subject : null;
+}
+
+// Whether a subject names something to look up. "Why did it start?" (it),
+// "what year was it" (year) and "what's the best laptop" (advice) don't.
+function namesATopic(subject, question) {
+  if (NOT_A_LOOKUP.test(question)) return false;
+  const words = subject.split(/[^A-Za-z0-9]+/).filter((w) => w.length >= 2 && !QUESTION_FILLER.has(w.toLowerCase()));
+  if (!words.length) return false;
+  if (words.every((w) => GENERIC_WORDS.has(w.toLowerCase()) || PRONOUN.test(w))) return false;
+  return true;
+}
+
+function findWikiSubject(question) {
   let q = namesUnitedStates(question.trim().replace(/[?.!]+$/, ''));
   // "Tell me about X" asks for facts even though it says "me".
   const tell = q.match(/^(?:please\s+|can you\s+)?(?:tell me about|explain|describe)\s+(?:the\s+)?(.+)$/i);
@@ -1242,7 +1258,7 @@ export function wikiSubject(question) {
 // A name or topic alone, like "thomas edison" or "berlin wall": looked up only
 // when an article has exactly that title. Greetings and thanks aren't topics.
 const SMALL_TALK =
-  /^(hi|hey|hello|yo|thanks|thank you|thanks a lot|ok|okay|yes|no|yeah|yep|nope|sure|cool|nice|great|good|awesome|bye|goodbye|good (morning|afternoon|evening|night|job)|never ?mind|sounds good|of course|no thanks|got it|lol|haha|test|testing|help|more|continue|go on|why|how)$/i;
+  /^(what'?s up|whats new|what's new|sup|hi|hey|hello|yo|thanks|thank you|thanks a lot|ok|okay|yes|no|yeah|yep|nope|sure|cool|nice|great|good|awesome|bye|goodbye|good (morning|afternoon|evening|night|job)|never ?mind|sounds good|of course|no thanks|got it|lol|haha|test|testing|help|more|continue|go on|why|how)$/i;
 
 export function bareTopic(question) {
   const q = question.trim().replace(/[?.!]+$/, '');
@@ -1250,7 +1266,7 @@ export function bareTopic(question) {
   if (words.length < 2 || words.length > 5) return null;
   if (!/^[a-z][a-z.'’ -]*$/i.test(q) || SMALL_TALK.test(q) || NOT_FACTUAL.test(q)) return null;
   if (/^(?:who|what|which|when|where|why|how|is|are|was|were|do|does|did|can|could|will|would|should)\b/i.test(q)) return null;
-  return q;
+  return namesATopic(q, q) ? q : null;
 }
 
 // "Who is Dallin H. Oaks?" or "What was the Berlin Wall?", with nothing more asked.
@@ -1377,7 +1393,27 @@ export function tidyExtract(text) {
 // it is the article about civil wars in general.
 const US_MEANING = { 'civil war': 'American Civil War', 'the civil war': 'American Civil War' };
 
-async function wikipediaFact(subject, question = '', { exact = false } = {}) {
+// Wikipedia's own spelling fix for a search, like "civil war" for "civl
+// war", or null when it has none.
+async function wikipediaSpelling(subject) {
+  const data = await fetchJson(
+    'https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&origin=*' +
+      '&list=search&srinfo=suggestion&srprop=&srlimit=1&srsearch=' +
+      encodeURIComponent(subject)
+  );
+  const suggestion = data.query && data.query.searchinfo && data.query.searchinfo.suggestion;
+  return suggestion && suggestion.toLowerCase() !== subject.toLowerCase() ? suggestion : null;
+}
+
+async function wikipediaFact(subject, question = '', { exact = false, respelled = false } = {}) {
+  const found = await wikipediaArticle(subject, question, { exact });
+  if (found || respelled) return found;
+  // Nothing fit: maybe a word is misspelled ("who was georg washingtin").
+  const fixed = await wikipediaSpelling(subject).catch(() => null);
+  return fixed ? wikipediaFact(fixed, question, { exact, respelled: true }) : null;
+}
+
+async function wikipediaArticle(subject, question = '', { exact = false } = {}) {
   subject = US_MEANING[subject.trim().toLowerCase()] || subject;
   const url =
     'https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&origin=*' +
@@ -1961,6 +1997,74 @@ async function bookFact(asked, question) {
   return article && { ...article, quick: article.quick || (isPlainAsk(question) ? article.answer : null) };
 }
 
+// ---------- Any other factual question ----------
+
+// A factual question none of the lookups above recognizes, like "Core issue
+// was what in usa civil war?", is looked up on Wikipedia by its content
+// words, so the small model never answers one from memory alone. Chat,
+// writing help, advice and follow-ups ("why did it start?") go to the model.
+const QUESTION_FILLER = new Set(
+  (
+    'the a an of in on at to for and or nor is was are were be been being am who whom whose what whats when where which how why ' +
+    'did does do done its it his her their this that these those from by with as about into than then there here any some much many ' +
+    'tell explain describe info information facts fact know learn more details detail please quick quickly short brief briefly simple ' +
+    'simply basically really actually exactly just like kind sort type ' +
+    'core main key biggest underlying root real basic primary major central issue issues problem problems cause causes caused ' +
+    'reason reasons effect effects impact impacts result results outcome outcomes significance importance purpose summary overview ' +
+    'meaning happened happen happens start started begin began end ended ' +
+    // News and "right now" questions aren't in an encyclopedia.
+    'today tonight tomorrow yesterday now currently current latest recent recently news week'
+  ).split(' ')
+);
+// Words that name no topic alone: "what year was it" is a follow-up.
+const GENERIC_WORDS = new Set('year years date day time people person thing things name place places country way part kind one ones'.split(' '));
+const NOT_A_LOOKUP =
+  /\b(should|shall|could|would|might|can|will you|do you|are you|best|better|worst|good|bad|favorite|favourite|recommend|suggest|opinion|think|feel|advice|help|ideas?|names? for|how to|make|create|build|fix|improve|compare|vs\.?|versus|cheap|price|cost|buy)\b/i;
+const PRONOUN = /\b(it|that|this|they|them|those|these|he|she|him|her|there|then)\b/i;
+
+export function topicFromQuestion(question) {
+  const q = question.trim();
+  if (q.length > 150 || !/[a-z]/i.test(q)) return null;
+  if (NOT_FACTUAL.test(q) || NOT_A_LOOKUP.test(q) || SMALL_TALK.test(q.replace(/[?.!]+$/, ''))) return null;
+  // It has to ask something: a question mark or a question word anywhere.
+  if (!/\?\s*$/.test(q) && !/\b(who|what|whats|when|where|why|how|which|whose)\b/i.test(q)) return null;
+  const words = [
+    ...new Set(
+      namesUnitedStates(q)
+        .replace(/['’]s\b/gi, '')
+        .split(/[^A-Za-z0-9]+/)
+        .filter((word) => word.length >= 2 && !QUESTION_FILLER.has(word.toLowerCase()))
+    ),
+  ];
+  if (!words.length || words.length > 6) return null;
+  if (words.length === 1 && GENERIC_WORDS.has(words[0].toLowerCase())) return null;
+  // "When did it end?" or "what year did that happen": about the last answer.
+  if (PRONOUN.test(q) && words.length < 2) return null;
+  return words.join(' ');
+}
+
+// Every word asked about is in the article found (one may be missing from a
+// long question), so a search can't hand back an article on something else.
+function coversWords(subject, text) {
+  const haystack = text.toLowerCase();
+  const words = subject.toLowerCase().split(/\s+/).filter((w) => !LOOKUP_STOPWORDS.has(w));
+  const found = words.filter((w) => haystack.includes(w.replace(/(?:es|s)$/, ''))).length;
+  return found >= (words.length <= 3 ? words.length : words.length - 1);
+}
+
+const NOT_SURE =
+  "I'm not sure about that, and I couldn't find a Wikipedia article that matches it, so I'd rather not guess. " +
+  'Try asking with the name of the person, place or event.';
+
+async function topicFact(topic, question) {
+  const found = await wikipediaFact(topic, question);
+  if (found && coversWords(topic, `${found.source ? found.source.label : ''} ${found.fact}`)) return found;
+  return {
+    fact: `Wikipedia lookup: no article matched "${topic}". Answer only if you're sure, and say plainly if you aren't.`,
+    answer: NOT_SURE,
+  };
+}
+
 // ---------- All together ----------
 
 // Returns { facts: [strings for the model], sources: [{kind, label, url}],
@@ -2137,12 +2241,16 @@ export async function lookUp(question) {
               fact:
                 `Wikipedia lookup: no article matched "${subject}". Answer from what you know. ` +
                 "If you're unsure of a specific name, number or date, say so for that detail only.",
+              // The small model says so too, rather than answer from memory.
+              answer: NOT_SURE,
             }
         )
       );
     } else if (bareTopic(question)) {
       // "usa civil war" is the American Civil War.
       jobs.push(wikipediaFact(namesUnitedStates(bareTopic(question)), question, { exact: true }));
+    } else if (topicFromQuestion(question)) {
+      jobs.push(topicFact(topicFromQuestion(question), question));
     }
   }
 
