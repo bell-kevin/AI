@@ -2727,6 +2727,11 @@ function pronounFollowUp(question, previous) {
   // conversation, and a lookup would answer it with the article instead.
   if (!/^(?:when|where|who|whom|what|which|how|why|did|does|do|was|were|is|are|has|had|can)\b/i.test(q)) return null;
   if (!SUBJECT_PRONOUN.test(q) && !POSSESSIVE.test(q) && !/\bher\b/i.test(q)) return null;
+  // "What time is it?" and "Is it going to rain?" use "it" for nothing in
+  // particular, and are answered on their own.
+  if (dateTimeAnswer(q)) return null;
+  if (isWeatherQuestion(q) || isSunQuestion(q) || isAlertQuestion(q) || isAirQuestion(q) || isQuakeQuestion(q)) return null;
+  if (/\b(?:is|was|will)\s+it\b[^?]*\b(?:time|day|date|year|month|now|today|tonight|tomorrow|late|early|cold|hot|warm|rain|snow|sunny)\b|\b(?:what|which)\s+(?:time|day|date|year|month)\s+is\s+it\b|\bhow\s+(?:cold|hot|warm|late|early)\s+is\s+it\b/i.test(q)) return null;
   const prev = previous.trim();
   if (isWeatherQuestion(prev) || isSunQuestion(prev) || isAlertQuestion(prev) || isAirQuestion(prev) || isQuakeQuestion(prev)) return null;
   if (bookQuestion(prev) || onThisDayDate(prev) || wordFromQuestion(prev) || currencyQuestion(prev)) return null;
