@@ -16,7 +16,7 @@ const SYSTEM_PROMPT =
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
 // Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-23za';
+const ASSET_VERSION = '2026-12-24a';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
@@ -38,7 +38,14 @@ const HISTORY_BUDGET = ON_PHONE ? 2500 : HISTORY_CHAR_BUDGET;
 // screen thread, unlike Chrome, which keeps it in a separate process. There
 // the 2B model kept the app busy long enough for Android to say it wasn't
 // responding, so these get the smaller model, which does far less work per word.
-const IN_APP_BROWSER = /Android/i.test(navigator.userAgent || '') && /; wv\)|DuckDuckGo\//i.test(navigator.userAgent || '');
+// DuckDuckGo's Android app now sends the same user agent as Chrome, so the
+// browser's brand list is checked too: a WebView or DuckDuckGo shows there.
+const UA_BRANDS = ((navigator.userAgentData && navigator.userAgentData.brands) || [])
+  .map((entry) => entry.brand)
+  .join(' ');
+const IN_APP_BROWSER =
+  /Android/i.test(navigator.userAgent || '') &&
+  (/; wv\)|DuckDuckGo\//i.test(navigator.userAgent || '') || /WebView|DuckDuckGo/i.test(UA_BRANDS));
 // Slow mode: browsers that can't run the model on the graphics chip
 // (Firefox on Android and Linux, for example) run a small model on the
 // processor instead, with wllama (llama.cpp built for the browser). GitHub
@@ -872,6 +879,7 @@ class ChatBot {
     this.messageHistory = [];
     this.isTyping = false;
     this.restoreConversation();
+    this.checkForNewVersion();
     this.loadIfSaved();
   }
 
@@ -938,6 +946,29 @@ class ChatBot {
   // it. Instant answers (weather, math, words and the rest) never wait on it.
   async loadIfSaved() {
     this.loadEngine().catch((err) => console.warn('Model could not load on page open', err));
+  }
+
+  // GitHub Pages lets browsers keep the page for up to 10 minutes, and some
+  // keep it longer, so a reload can bring back an older version. At page open,
+  // ask for the newest page, which also refreshes the browser's saved copy,
+  // and if it names a newer version, reload once into it. The conversation
+  // is saved, so it comes back, and a download picks up where it stopped.
+  async checkForNewVersion() {
+    try {
+      const response = await fetch(window.location.pathname, { cache: 'reload' });
+      if (!response.ok) return;
+      const match = (await response.text()).match(/script\.js\?v=([\w.-]+)/);
+      const latest = match && match[1];
+      if (!latest || latest === ASSET_VERSION) return;
+      const key = 'ai-assistant-reloaded-for';
+      if (sessionStorage.getItem(key) === latest) return;
+      // Only while nothing has been asked since the page opened.
+      if (this.askedSinceOpen) return;
+      sessionStorage.setItem(key, latest);
+      window.location.reload();
+    } catch {
+      // Offline or blocked: keep the version that's open.
+    }
   }
 
   initializeElements() {
@@ -1087,6 +1118,7 @@ class ChatBot {
       if (this.waitingForModel) this.stopWaiting();
       this.messageInput.value = message;
     }
+    this.askedSinceOpen = true;
     this.sendId = (this.sendId || 0) + 1;
     const sendId = this.sendId;
     const stillCurrent = () => sendId === this.sendId;
@@ -1289,6 +1321,11 @@ class ChatBot {
   // question from the visitor lifts that, even while that load is running.
   loadEngine({ onlySaved = false } = {}) {
     if (!onlySaved) this.onlySaved = false;
+    // TEMPORARY TEST HOOK: ?holdmodel keeps the model from ever loading.
+    if (new URLSearchParams(window.location.search).has('holdmodel')) {
+      this.enginePromise = this.enginePromise || new Promise(() => {});
+      this.setStatus('Downloading Qwen3.5 2B: 170 MB of ~1 GB (17%) [test hold]', 0.17);
+    }
     if (this.enginePromise) return this.enginePromise;
     this.onlySaved = onlySaved;
 
@@ -1879,7 +1916,8 @@ class ChatBot {
       const container = this.messagesContainer;
       let target = container.scrollHeight;
       const answer = this.answerOnTop;
-      if (answer && answer.isConnected) {
+      // TEMPORARY TEST HOOK: ?oldscroll scrolls the way it did before PR 254.
+      if (answer && answer.isConnected && !new URLSearchParams(window.location.search).has('oldscroll')) {
         const answerTop =
           answer.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
         target = Math.min(target, Math.max(0, answerTop - 8));
