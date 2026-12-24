@@ -520,7 +520,7 @@ export async function geocode(place) {
 async function nearbyNamesake(results) {
   if (results.length < 2) return null;
   const here = await knownLocation();
-  if (!here) return null;
+  if (!here) return sameTimeZoneNamesake(results);
   const top = results[0];
   const sameName = (r) => r.name.toLowerCase() === top.name.toLowerCase();
   const near = results
@@ -533,6 +533,53 @@ async function nearbyNamesake(results) {
   if (!near || near === top) return null;
   if (top.population && (near.population || 0) * 20 < top.population) return null;
   return near;
+}
+
+// With no location shared, the browser's time zone is the next best clue:
+// "Clearfield" for someone on Mountain Time is Clearfield, Utah, not
+// Clearfield, Pennsylvania. A time zone covers a lot of ground, so the
+// namesake has to be at least a fifth the size of the first result: "Paris"
+// stays Paris, France for someone in Texas, and "Portland" stays Oregon for
+// someone on Eastern Time. Zones count as the same when their clocks agree
+// today (America/Boise and America/Denver).
+function sameTimeZoneNamesake(results) {
+  const mine = visitorTimeZone();
+  if (!mine) return null;
+  const top = results[0];
+  if (!top.timezone || sameClock(top.timezone, mine)) return null;
+  const sameName = (r) => r.name.toLowerCase() === top.name.toLowerCase();
+  const local = results
+    .filter((r) => r !== top && sameName(r) && r.timezone && sameClock(r.timezone, mine))
+    .sort((a, b) => (b.population || 0) - (a.population || 0))[0];
+  if (!local) return null;
+  if (top.population && (local.population || 0) * 5 < top.population) return null;
+  return local;
+}
+
+function visitorTimeZone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  } catch {
+    return null;
+  }
+}
+
+function utcOffset(zone, now) {
+  try {
+    const part = new Intl.DateTimeFormat('en-US', { timeZone: zone, timeZoneName: 'shortOffset' })
+      .formatToParts(now)
+      .find((p) => p.type === 'timeZoneName');
+    return part ? part.value : null;
+  } catch {
+    return null;
+  }
+}
+
+function sameClock(a, b) {
+  if (a === b) return true;
+  const now = new Date();
+  const offset = utcOffset(a, now);
+  return offset !== null && offset === utcOffset(b, now);
 }
 
 // The visitor's location if they have already let the page have it, or null.
