@@ -1810,6 +1810,9 @@ async function onThisDayFact(date) {
   const data = await fetchJson(`https://en.wikipedia.org/api/rest_v1/feed/onthisday/selected/${pad(date.month)}/${pad(date.day)}`);
   const events = (data.selected || data.events || [])
     .filter((e) => e && e.text && e.year != null)
+    // Wikipedia's notes about its photo, like "(signature pictured)" or
+    // "(Earthrise pictured)", don't belong in a list without the photo.
+    .map((e) => ({ ...e, text: e.text.replace(/\s*\((?:[^()]*?[\s,])?pictured(?:[\s,][^()]*)?\)/gi, '').replace(/\s+([.,;:])/g, '$1') }))
     .sort((a, b) => a.year - b.year);
   if (!events.length) throw new Error('no events');
   // Six events spread across the years, oldest first.
@@ -1858,7 +1861,7 @@ const authorMatches = (asked, name) => plainName(asked).split(' ').every((word) 
 // sooner than a second wait would.
 async function openLibrary(params) {
   return fetchJsonOnce(
-    `https://openlibrary.org/search.json?${params}&fields=title,author_name,first_publish_year,edition_count&limit=20`,
+    `https://openlibrary.org/search.json?${params}&fields=title,author_name,edition_count&limit=20`,
     4000
   );
 }
@@ -1870,9 +1873,14 @@ async function bookTitleFact(title) {
     .sort((a, b) => (b.edition_count || 0) - (a.edition_count || 0))[0];
   if (!book) return null;
   const authors = book.author_name.slice(0, 2).join(' and ');
-  const answer = `**${book.title}** was written by **${authors}**${book.first_publish_year ? `, first published in ${book.first_publish_year}` : ''}.`;
+  // No year from Open Library: its first_publish_year is the earliest year on
+  // any edition record, typos included, so it gave The Adventures of Tom
+  // Sawyer 1817, before Mark Twain was born. bookFact adds the year when the
+  // Wikipedia article gives it.
+  const answer = `**${book.title}** was written by **${authors}**.`;
   return {
-    fact: `Open Library: "${book.title}" by ${book.author_name.join(', ')}, first published ${book.first_publish_year || 'year unknown'}, ${book.edition_count || 1} editions.`,
+    fact: `Open Library: "${book.title}" by ${book.author_name.join(', ')}, ${book.edition_count || 1} editions.`,
+    authors,
     answer,
     quick: answer,
     source: { kind: 'Book details', label: 'Open Library', url: `https://openlibrary.org/search?q=${encodeURIComponent(title)}` },
@@ -1891,14 +1899,31 @@ async function booksByFact(author) {
     seen.add(key);
     return true;
   });
-  const shown = books.slice(0, 8).map((doc) => `- ${doc.title}${doc.first_publish_year ? ` (${doc.first_publish_year})` : ''}`);
+  // Titles only: Open Library's first-published years can be wrong (see bookTitleFact).
+  const shown = books.slice(0, 8).map((doc) => `- ${doc.title}`);
   const answer = `**Books by ${name}**, most printed first, from Open Library:\n\n${shown.join('\n')}`;
   return {
-    fact: `Open Library, books by ${name}, most editions first: ` + books.slice(0, 12).map((d) => `${d.title} (${d.first_publish_year || '?'})`).join('; '),
+    fact:
+      `Open Library, books by ${name}, most editions first: ` +
+      books.slice(0, 12).map((d) => d.title).join('; ') +
+      ". Don't give publication years unless you are sure of them.",
     answer,
     quick: answer,
     source: { kind: 'Books', label: 'Open Library', url: `https://openlibrary.org/search?author=${encodeURIComponent(name)}` },
   };
+}
+
+// The year a book came out, from its Wikipedia article's opening: "is a
+// 1965 science fiction novel", "was first published in the United Kingdom
+// in December 1884". Not "also published as 1984" (Nineteen Eighty-Four) or
+// "published as two serials (1963–64" (Dune). Null when it doesn't say.
+export function publishedYear(text) {
+  const kind = text.match(/\b(?:is|was)\s+an?\s+(1[0-9]{3}|20[0-9]{2})\b[^.]{0,60}?\b(?:novel|novella|book|poem|play|memoir|collection|story|work)\b/i);
+  if (kind) return kind[1];
+  for (const m of text.matchAll(/\bpublished\b([^.()]{0,80}?)\b(1[0-9]{3}|20[0-9]{2})\b/gi)) {
+    if (/\b(?:in|on)\b/i.test(m[1]) && !/\bas\b/i.test(m[1])) return m[2];
+  }
+  return null;
 }
 
 // Open Library answers "who wrote" only for a book: the Wikipedia article
@@ -1928,7 +1953,10 @@ async function bookFact(asked, question) {
   const saysBook = /\b(book|novel)\b/i.test(question) || !article || BOOK_ARTICLE.test(article.fact.slice(0, 400));
   if (book.status === 'rejected') console.warn('Open Library lookup failed', book.reason);
   if (saysBook && book.status === 'fulfilled' && book.value) {
-    return article ? { ...book.value, fact: `${book.value.fact} ${article.fact}` } : book.value;
+    if (!article) return book.value;
+    const year = publishedYear(article.fact);
+    const answer = year ? `${book.value.answer.replace(/\.$/, '')}, first published in ${year}.` : book.value.answer;
+    return { ...book.value, answer, quick: answer, fact: `${book.value.fact} ${article.fact}` };
   }
   return article && { ...article, quick: article.quick || (isPlainAsk(question) ? article.answer : null) };
 }
