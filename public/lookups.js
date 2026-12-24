@@ -9,6 +9,11 @@
 //   named, the device's location, named with OpenStreetMap's Nominatim.
 // - Word meanings: Free Dictionary API (dictionaryapi.dev), then Wiktionary, for
 //   "what does X mean".
+// - Weather alerts: the US National Weather Service (api.weather.gov).
+// - Air quality and UV index: Open-Meteo's air quality forecast.
+// - Recent earthquakes: the US Geological Survey (earthquake.usgs.gov).
+// - What happened on a day in history: Wikipedia's "On this day" feed.
+// - Who wrote a book, and an author's books: Open Library (openlibrary.org).
 // - Everything else factual: a short Wikipedia summary of the best match.
 
 const LOOKUP_TIMEOUT_MS = 5000;
@@ -498,7 +503,12 @@ async function geocode(place) {
     // (Clearfield, Pennsylvania for Clearfield, Utah) would be the wrong weather.
     (wanted.length ? null : results[0]);
   if (!match) return null;
-  return { latitude: match.latitude, longitude: match.longitude, label: placeLabel(match.name, match.admin1, match.country_code, match.country) };
+  return {
+    latitude: match.latitude,
+    longitude: match.longitude,
+    label: placeLabel(match.name, match.admin1, match.country_code, match.country),
+    countryCode: String(match.country_code || '').toLowerCase(),
+  };
 }
 
 // The visitor's own location, rounded to about a kilometer for the forecast
@@ -523,11 +533,12 @@ async function deviceLocation() {
   // The town is looked up from a point rounded to about 100 meters instead: a
   // kilometer can land in the next town over (Layton for someone in
   // Clearfield), and 100 meters still doesn't point to a house.
-  const name = await townAt(round(exactLat, 3), round(exactLon, 3)).catch(() => null);
+  const town = await townAt(round(exactLat, 3), round(exactLon, 3)).catch(() => null);
   savedDeviceLocation = {
     latitude,
     longitude,
-    label: name || 'your location',
+    label: (town && town.label) || 'your location',
+    countryCode: (town && town.countryCode) || '',
     isDevice: true,
   };
   return savedDeviceLocation;
@@ -542,7 +553,8 @@ async function townAt(latitude, longitude) {
   const a = data.address || {};
   // Only a real town name; a county isn't a place anyone says they live in.
   const town = a.city || a.town || a.village || a.hamlet || a.municipality;
-  return town ? placeLabel(town, a.state, a.country_code, a.country) : null;
+  const countryCode = String(a.country_code || '').toLowerCase();
+  return { label: town ? placeLabel(town, a.state, a.country_code, a.country) : null, countryCode };
 }
 
 function usesFahrenheit() {
@@ -1422,6 +1434,505 @@ async function wikipediaFact(subject, question = '', { exact = false } = {}) {
   };
 }
 
+// ---------- Shared by the place lookups below ----------
+
+// The place a question names, or the device's own location.
+async function locationFor(question) {
+  const place = placeFromQuestion(question);
+  const location = place ? await geocode(place) : await deviceLocation();
+  return { place, location };
+}
+
+function noPlace(place, kind, example) {
+  return {
+    fact: place
+      ? `${kind} lookup: "${place}" couldn't be matched to a place. Ask the user for the city's name. The place may well exist, so never say it doesn't. Don't guess.`
+      : `${kind} lookup: the browser didn't share the location. Ask the user which city they mean. Don't guess.`,
+    answer: place
+      ? `I couldn't find "${place}". Try the city's full name, like "${example}".`
+      : `I couldn't get your location. Try asking with a city, like "${example}".`,
+  };
+}
+
+const inPlaceOf = (location) => (location.label === 'your location' ? 'where you are' : `in ${location.label}`);
+const nearPlaceOf = (location) => (location.label === 'your location' ? 'you' : location.label);
+
+// A lookup question asked plainly, which the page answers without the model.
+// "Should I run outside with this air quality?" goes to the model.
+function isPlainAsk(question) {
+  return (
+    question.length <= 90 &&
+    !/\b(should|shall|can i|could i|is it (safe|ok|okay|bad|good) (to|for)|safe to|why|how come|explain|advice|recommend|plan|compare|than)\b/i.test(question)
+  );
+}
+
+// "Wednesday at 3:00 PM" from a time written at the place itself,
+// like "2026-12-24T15:00:00-09:00".
+function placeTime(stamp) {
+  if (!stamp) return '';
+  const day = new Date(`${stamp.slice(0, 10)}T12:00`).toLocaleDateString('en-US', { weekday: 'long' });
+  return `${day} at ${clockTime(stamp.slice(0, 16))}`;
+}
+
+// ---------- Weather alerts ----------
+
+// Watches, warnings and advisories from the US National Weather Service.
+// "Any weather alerts?", "Is there a winter storm warning in Ogden?". A
+// question about what a warning is goes to Wikipedia instead.
+const ALERT_WORDS = /\b(alerts?|warnings?|watch(?:es)?|advisor(?:y|ies))\b/i;
+const ALERT_KINDS =
+  /\b(weather|storm|winter|snow|blizzard|flood(?:ing)?|wind|high wind|heat|freeze|frost|fire|red flag|tornado|hurricane|tropical|thunderstorm|ice|icy|avalanche|fog|dust|air quality|nws|national weather service)\b/i;
+const DEFINING = /\b(mean|means|meaning|stand for|stands for|definition|define|difference between|differ|how (?:is|are|does|do) .+ (?:work|issued|calculated|measured)|what causes|why do)\b|^(?:what|whats|what's)\s+(?:is|are)\s+an?\s/i;
+
+export function isAlertQuestion(question) {
+  if (DEFINING.test(question)) return false;
+  if (/\balerts?\b/i.test(question) && /\b(any|active|current|weather|near|around|here|in|for)\b/i.test(question)) return true;
+  return ALERT_WORDS.test(question) && ALERT_KINDS.test(question);
+}
+
+// The places the National Weather Service covers.
+const NWS_AREAS = new Set(['us', 'pr', 'gu', 'vi', 'as', 'mp']);
+const SEVERITY_RANK = { Extreme: 0, Severe: 1, Moderate: 2, Minor: 3, Unknown: 4 };
+
+// The "* WHAT..." part of an alert, which says what to expect in a line.
+function alertSummary(alert) {
+  const what = (alert.description || '').match(/\*\s*WHAT\.\.\.([\s\S]*?)(?:\n\s*\n|\n\*|$)/);
+  // Without one, the headline only repeats the alert's name and who sent it.
+  const text = (what ? what[1] : '').replace(/\s+/g, ' ').trim();
+  return text.length > 220 ? `${summaryOf(text, 80, 220)}` : text;
+}
+
+async function alertFact(question) {
+  const { place, location } = await locationFor(question);
+  if (!location) return noPlace(place, 'Weather alerts', 'Any weather alerts in Ogden, Utah?');
+  if (location.countryCode && !NWS_AREAS.has(location.countryCode)) {
+    const answer = `Weather alerts come from the US National Weather Service, so I can only check them for places in the United States, not ${location.label}.`;
+    return { fact: `Weather alerts lookup: ${answer}`, answer, quick: isPlainAsk(question) ? answer : null };
+  }
+  const point = `${location.latitude.toFixed(4)},${location.longitude.toFixed(4)}`;
+  const data = await fetchJson(`https://api.weather.gov/alerts/active?point=${point}`);
+  const seen = new Set();
+  const alerts = (data.features || [])
+    .map((feature) => feature.properties)
+    .filter((alert) => alert && alert.status === 'Actual' && alert.messageType !== 'Cancel' && alert.event)
+    .filter((alert) => {
+      const key = `${alert.event}|${alert.ends || alert.expires}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .sort((a, b) => (SEVERITY_RANK[a.severity] ?? 4) - (SEVERITY_RANK[b.severity] ?? 4));
+  const where = inPlaceOf(location);
+  let answer;
+  if (!alerts.length) {
+    answer = `The National Weather Service has no active alerts ${where} right now.`;
+  } else {
+    const shown = alerts.slice(0, 4).map((alert) => {
+      const until = alert.ends || alert.expires;
+      const summary = alertSummary(alert);
+      return `- **${alert.event}**${until ? ` until ${placeTime(until)}` : ''}${summary ? `: ${summary}` : '.'}`;
+    });
+    const more = alerts.length > 4 ? `\n\nThere ${alerts.length - 4 === 1 ? 'is 1 more' : `are ${alerts.length - 4} more`}.` : '';
+    answer =
+      `**${alerts.length} active alert${alerts.length === 1 ? '' : 's'} ${where}** from the National Weather Service:\n\n` +
+      shown.join('\n') + more;
+  }
+  return {
+    fact:
+      `Weather alerts for ${location.label} from the National Weather Service, checked just now: ` +
+      (alerts.length
+        ? alerts.map((a) => `${a.event} (${a.severity}) until ${placeTime(a.ends || a.expires) || 'further notice'}: ${alertSummary(a)}`).join(' | ')
+        : 'none active.') +
+      " List only these alerts. Don't add others.",
+    answer,
+    quick: isPlainAsk(question) ? answer : null,
+    source: { kind: `Alerts for ${location.label}`, label: 'National Weather Service', url: 'https://www.weather.gov/' },
+  };
+}
+
+// ---------- Air quality and UV ----------
+
+// "How's the air quality?", "What's the AQI in Salt Lake City?", "UV index
+// tomorrow". A word like "ozone" or "smog" alone ("What is smog?") goes to
+// Wikipedia; with a time or a place it's about today's air.
+const AIR_STRONG = /\b(air quality|aqi|air pollution|uv index|uv|ultraviolet|pm ?2\.?5|pm ?10)\b/i;
+const AIR_WEAK = /\b(ozone|pollution|smog|inversion|haze|hazy|smoky|smoke|sunscreen|sunburn)\b/i;
+const NEAR_HERE = /\b(near me|around here|here|my area|outside|where i am|local)\b/i;
+
+export function isAirQuestion(question) {
+  if (DEFINING.test(question) || /\bozone layer\b/i.test(question)) return false;
+  if (/\bhow(?:'s|s| is)\s+the\s+air\b|\bis the air\b|\bair (?:is|like)\b/i.test(question)) return true;
+  const now = CONDITIONS_CUE.test(question) || NEAR_HERE.test(question) || placeFromQuestion(question) !== null;
+  // "How does air pollution affect health?" asks how it works, not how the air is.
+  if (!now && /\b(affects?|effects?|causes?|caused|how (?:does|do|can)|why|history|works?|harmful|dangerous)\b/i.test(question)) return false;
+  if (AIR_STRONG.test(question)) return true;
+  return AIR_WEAK.test(question) && now;
+}
+
+// US AQI bands, with the EPA's advice for each, in plain words.
+function aqiBand(aqi) {
+  if (aqi <= 50) return { name: 'good', advice: '' };
+  if (aqi <= 100) return { name: 'moderate', advice: 'People who are unusually sensitive to air pollution may want to take it easier outside.' };
+  if (aqi <= 150) return { name: 'unhealthy for sensitive groups', advice: 'People with asthma or heart or lung disease, children and older adults should cut back on long or hard activity outside.' };
+  if (aqi <= 200) return { name: 'unhealthy', advice: 'Everyone should cut back on long or hard activity outside.' };
+  if (aqi <= 300) return { name: 'very unhealthy', advice: 'Everyone should avoid long or hard activity outside.' };
+  return { name: 'hazardous', advice: 'Everyone should avoid activity outside.' };
+}
+
+function uvBand(uv) {
+  if (uv < 3) return { name: 'low', advice: 'Little sun protection is needed.' };
+  if (uv < 6) return { name: 'moderate', advice: 'Sunscreen and a hat help around midday.' };
+  if (uv < 8) return { name: 'high', advice: 'Use sunscreen, cover up and find shade around midday.' };
+  if (uv < 11) return { name: 'very high', advice: 'Use sunscreen, cover up and stay in the shade around midday.' };
+  return { name: 'extreme', advice: 'Avoid the midday sun, and use sunscreen and cover up.' };
+}
+
+async function airFact(question) {
+  const { place, location } = await locationFor(question);
+  if (!location) return noPlace(place, 'Air quality', 'Air quality in Salt Lake City, Utah');
+  const data = await fetchJson(
+    'https://air-quality-api.open-meteo.com/v1/air-quality?timezone=auto&forecast_days=7' +
+      `&latitude=${location.latitude}&longitude=${location.longitude}` +
+      '&current=us_aqi,pm2_5,ozone,uv_index&hourly=us_aqi,uv_index'
+  );
+  if (data.error) throw new Error(data.reason || 'air quality lookup failed');
+  const c = data.current || {};
+  // The air quality service gives hours, not days, so each day's worst AQI
+  // and highest UV come from its hours.
+  const hours = (data.hourly && data.hourly.time) || [];
+  const days = [...new Set(hours.map((time) => time.slice(0, 10)))];
+  const day = Math.min(dayAsked(question, days), Math.max(days.length - 1, 0));
+  const dayName =
+    day === 0 ? 'Today' : day === 1 ? 'Tomorrow' : new Date(`${days[day]}T12:00`).toLocaleDateString('en-US', { weekday: 'long' });
+  // The worst hour of the day asked about. For today's air, only the hours
+  // still to come.
+  const dayValues = (name, upcoming) =>
+    hours
+      .map((time, i) =>
+        time.startsWith(days[day]) && (!upcoming || day > 0 || !c.time || time >= c.time) ? (data.hourly[name] || [])[i] : null
+      )
+      .filter((value) => value != null);
+  const dayAqi = dayValues('us_aqi', true);
+  const maxAqi = dayAqi.length ? Math.max(...dayAqi) : null;
+  const dayUv = dayValues('uv_index', false);
+  const uvMax = dayUv.length ? Math.max(...dayUv) : null;
+
+  const wantsUv = /\b(uv|ultraviolet|sunscreen|sunburn)\b/i.test(question);
+  const wantsAir = !wantsUv || /\b(air|aqi|pollution|smog|ozone|pm ?2\.?5|pm ?10|inversion|smoke|haze)\b/i.test(question);
+  const where = inPlaceOf(location);
+  const lines = [];
+  if (wantsAir) {
+    if (day === 0 && c.us_aqi != null) {
+      const band = aqiBand(c.us_aqi);
+      lines.push(
+        `Right now the air quality ${where} is **${band.name}** (US AQI ${Math.round(c.us_aqi)}), ` +
+          `with fine particles (PM2.5) at ${Math.round(c.pm2_5)} µg/m³.` +
+          (maxAqi != null && maxAqi >= c.us_aqi + 10 && aqiBand(maxAqi).name !== band.name ? ` Later today it may reach ${aqiBand(maxAqi).name} (AQI ${Math.round(maxAqi)}).` : '') +
+          (band.advice ? ` ${band.advice}` : '')
+      );
+    } else if (maxAqi != null) {
+      const band = aqiBand(maxAqi);
+      lines.push(`${dayName} the air quality ${where} should be **${band.name}** at worst (US AQI up to ${Math.round(maxAqi)}).${band.advice ? ` ${band.advice}` : ''}`);
+    }
+  }
+  if (wantsUv && uvMax != null) {
+    // Banded by the number shown, so "3" never reads as low.
+    const band = uvBand(Math.round(uvMax));
+    const now = day === 0 && c.uv_index != null ? ` It's ${Math.round(c.uv_index)} right now.` : '';
+    lines.push(`${dayName} the UV index ${where} peaks at **${Math.round(uvMax)}** (${band.name}).${now} ${band.advice}`);
+  }
+  if (!lines.length) throw new Error('no air quality data');
+  const answer = lines.join('\n\n');
+  return {
+    fact:
+      `Air quality for ${location.label} from Open-Meteo (CAMS model, which covers an area tens of kilometers wide, ` +
+      `so local smog can differ): right now US AQI ${c.us_aqi}, PM2.5 ${c.pm2_5} µg/m³, ozone ${c.ozone} µg/m³, UV index ${c.uv_index}. ` +
+      `${dayName}: worst AQI ${maxAqi}, highest UV index ${uvMax}.`,
+    answer,
+    quick: isPlainAsk(question) ? answer : null,
+    source: {
+      kind: location.label === 'your location' ? 'Air quality for your location' : `Air quality for ${location.label}`,
+      label: 'Open-Meteo',
+      url: 'https://open-meteo.com/en/docs/air-quality-api',
+    },
+  };
+}
+
+// ---------- Earthquakes ----------
+
+// Recent earthquakes from the US Geological Survey: "Any earthquakes near
+// me?", "Was there an earthquake in Utah today?", "biggest earthquakes in
+// the world this week". A quake from history ("the 1906 earthquake") or a
+// question about how they work goes to Wikipedia.
+const QUAKE_WORDS = /\b(earthquakes?|quakes?|tremors?|aftershocks?|seismic activity)\b/i;
+const QUAKE_RECENT =
+  /\b(recent|recently|latest|last|today|tonight|yesterday|this (?:week|month|morning|afternoon|evening|year)|past|now|just|any|were there|was there|was that|is there|have there|near|around|nearby|in my area|here|felt|happening)\b/i;
+const QUAKE_WORLD = /\b(world|worldwide|globally|global|anywhere|on earth|planet)\b/i;
+
+export function isQuakeQuestion(question) {
+  if (!QUAKE_WORDS.test(question) || DEFINING.test(question)) return false;
+  if (/\b(history|ever|all time|on record|recorded history|cause|causes|caused|prepare|preparing|safety|kit|insurance|fault lines?|magnitude scale|richter scale)\b/i.test(question)) return false;
+  if (/\b(1[0-9]{3}|20[0-9]{2})\b/.test(question)) return false;
+  return QUAKE_RECENT.test(question) || QUAKE_WORLD.test(question);
+}
+
+function quakeWindow(question) {
+  if (/\b(just now|right now|today|tonight|last night|this morning|this afternoon|this evening|an hour ago|minutes ago|just)\b/i.test(question)) {
+    return { days: 1, span: 'last 24 hours' };
+  }
+  if (/\byesterday\b/i.test(question)) return { days: 2, span: 'last 2 days' };
+  if (/\b(?:this|past|last) week\b/i.test(question)) return { days: 7, span: 'last 7 days' };
+  if (/\b(?:this|past|last) year\b/i.test(question)) return { days: 365, span: 'last year' };
+  if (/\b(?:this|past|last) month\b/i.test(question)) return { days: 30, span: 'last 30 days' };
+  return null;
+}
+
+function distanceKm(lat1, lon1, lat2, lon2) {
+  const rad = (deg) => (deg * Math.PI) / 180;
+  const a =
+    Math.sin(rad(lat2 - lat1) / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(rad(lon2 - lon1) / 2) ** 2;
+  return 6371 * 2 * Math.asin(Math.sqrt(a));
+}
+
+const RADIUS_KM = 250;
+
+async function quakeFact(question) {
+  const global = QUAKE_WORLD.test(question) ||
+    (/\b(biggest|largest|strongest|major|big)\b/i.test(question) && !placeFromQuestion(question) && !NEAR_HERE.test(question));
+  let location = null;
+  if (!global) {
+    const found = await locationFor(question);
+    if (!found.location) return noPlace(found.place, 'Earthquake', 'Any earthquakes near Salt Lake City, Utah?');
+    location = found.location;
+  }
+  const windowAsked = quakeWindow(question);
+  const { days, span } = windowAsked || (global ? { days: 7, span: 'last 7 days' } : { days: 30, span: 'last 30 days' });
+  const minimum = global ? (days <= 1 ? 4.5 : days <= 7 ? 5 : 6) : days <= 2 ? 1 : days <= 30 ? 2.5 : 3.5;
+  const start = new Date(Date.now() - days * 86400000).toISOString().slice(0, 19);
+  let url =
+    'https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&limit=20' +
+    `&starttime=${start}&minmagnitude=${minimum}&orderby=${global ? 'magnitude' : 'time'}`;
+  if (location) url += `&latitude=${location.latitude}&longitude=${location.longitude}&maxradiuskm=${RADIUS_KM}`;
+  const data = await fetchJson(url);
+  const quakes = (data.features || []).filter((f) => f.properties && f.properties.mag != null && f.properties.type === 'earthquake');
+
+  const miles = usesFahrenheit();
+  const far = (km) => (miles ? `${Math.round(km * 0.621371)} miles` : `${Math.round(km)} km`);
+  const when = (time) =>
+    new Date(time).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const line = (f) => {
+    const p = f.properties;
+    const [lon, lat] = f.geometry.coordinates;
+    const away = location ? `, about ${far(distanceKm(location.latitude, location.longitude, lat, lon))} away` : '';
+    return `- **M ${p.mag.toFixed(1)}** ${p.place || 'location not given'}, ${when(p.time)}${away}`;
+  };
+  const area = location ? `within ${far(RADIUS_KM)} of ${nearPlaceOf(location)}` : 'worldwide';
+  let answer;
+  if (!quakes.length) {
+    answer = `The USGS lists no earthquakes of magnitude ${minimum} or more ${area} in the ${span}.`;
+  } else {
+    const shown = quakes.slice(0, 5);
+    const biggest = quakes.reduce((a, b) => (b.properties.mag > a.properties.mag ? b : a));
+    // The list stops at 20, so a full list has no count.
+    const heading =
+      quakes.length === 20
+        ? `**${global ? 'The largest earthquakes' : 'Recent earthquakes'} of magnitude ${minimum} or more ${area}**`
+        : `**${quakes.length} earthquake${quakes.length === 1 ? '' : 's'} of magnitude ${minimum} or more ${area}**`;
+    answer =
+      `${heading} in the ${span}, ${global ? 'largest' : 'newest'} first:\n\n` +
+      shown.map(line).join('\n') +
+      (!global && quakes.length > 5 && !shown.includes(biggest)
+        ? // Only the 20 newest are fetched, so a full list can't name the period's largest.
+          `\n\nThe largest${quakes.length === 20 ? ' of these 20' : ''} was M ${biggest.properties.mag.toFixed(1)} ${biggest.properties.place}, ${when(biggest.properties.time)}.`
+        : '');
+  }
+  return {
+    fact:
+      `Earthquakes from the USGS, magnitude ${minimum} or more, ${area}, ${span}: ` +
+      (quakes.length
+        ? quakes.slice(0, 8).map((f) => `M ${f.properties.mag.toFixed(1)} ${f.properties.place} at ${when(f.properties.time)}`).join('; ')
+        : 'none.') +
+      " Use only these. Don't add others.",
+    answer,
+    quick: isPlainAsk(question) ? answer : null,
+    source: {
+      kind: location ? `Earthquakes near ${location.label === 'your location' ? 'you' : location.label}` : 'Earthquakes worldwide',
+      label: 'USGS',
+      url: 'https://earthquake.usgs.gov/earthquakes/map/',
+    },
+  };
+}
+
+// ---------- On this day ----------
+
+const MONTH_WORDS = {
+  jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4, may: 5, jun: 6, june: 6,
+  jul: 7, july: 7, aug: 8, august: 8, sep: 9, sept: 9, september: 9, oct: 10, october: 10, nov: 11, november: 11,
+  dec: 12, december: 12,
+};
+const MONTH_PATTERN = Object.keys(MONTH_WORDS).sort((a, b) => b.length - a.length).join('|');
+
+// The day a "what happened on this day" question is about, as
+// { month, day }, or null. "What happened on December 7, 1941?" names one
+// event, so a year sends it to Wikipedia instead.
+export function onThisDayDate(question, now = new Date()) {
+  const q = question.toLowerCase().replace(/['’]/g, '').replace(/[?.!]+$/, '').trim();
+  if (!/\b(happen(?:ed|s)?|history|historical|events?|on this day|this day)\b/.test(q)) return null;
+  if (/\b(news|stocks?|market|game|score|weather|to me|to you|to my|to him|to her|to them)\b/.test(q)) return null;
+  if (/\b\d{3,4}\b|\b\d+\s*(?:bc|bce|ad|ce)\b/.test(q)) return null;
+  const at = (date) => ({ month: date.getMonth() + 1, day: date.getDate() });
+  const shift = (days) => at(new Date(now.getFullYear(), now.getMonth(), now.getDate() + days));
+  if (/\b(on this day|this day in history|today in history|history today|on today|happened today|happen today|events today|today in the past)\b|^what happened today$/.test(q)) {
+    return /\btomorrow\b/.test(q) ? shift(1) : at(now);
+  }
+  const happened = /\b(happen(?:ed|s)?|history|historical|events?)\b/.test(q);
+  if (happened && /\b(on|in history)\b.*\btomorrow\b|\btomorrow in history\b/.test(q)) return shift(1);
+  if (happened && /\b(on|in history)\b.*\byesterday\b|\byesterday in history\b/.test(q)) return shift(-1);
+  const named =
+    q.match(new RegExp(`\\b(${MONTH_PATTERN})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b`)) ||
+    q.match(new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${MONTH_PATTERN})\\b`));
+  if (named && happened) {
+    const [monthWord, dayText] = /^\d/.test(named[1]) ? [named[2], named[1]] : [named[1], named[2]];
+    const month = MONTH_WORDS[monthWord];
+    const day = Number(dayText);
+    if (day >= 1 && day <= new Date(2024, month, 0).getDate()) return { month, day };
+  }
+  // "What happened on Christmas in history?"
+  if (/\b(happened on|in history|history of)\b/.test(q)) {
+    const holiday = holidayIn(q);
+    if (holiday) return { month: Number(holiday.slice(5, 7)), day: Number(holiday.slice(8, 10)) };
+  }
+  return null;
+}
+
+async function onThisDayFact(date) {
+  const pad = (n) => String(n).padStart(2, '0');
+  const data = await fetchJson(`https://en.wikipedia.org/api/rest_v1/feed/onthisday/selected/${pad(date.month)}/${pad(date.day)}`);
+  const events = (data.selected || data.events || [])
+    .filter((e) => e && e.text && e.year != null)
+    .sort((a, b) => a.year - b.year);
+  if (!events.length) throw new Error('no events');
+  // Six events spread across the years, oldest first.
+  const count = Math.min(6, events.length);
+  const picked = Array.from({ length: count }, (_, i) => events[Math.round((i * (events.length - 1)) / Math.max(count - 1, 1))]);
+  const unique = [...new Set(picked)];
+  const name = `${MONTH_NAMES[date.month - 1]} ${date.day}`;
+  const year = (y) => (y < 0 ? `${-y} BC` : String(y));
+  const answer = `**On ${name} in history:**\n\n` + unique.map((e) => `- **${year(e.year)}:** ${e.text}`).join('\n');
+  return {
+    fact: `Events on ${name}, from Wikipedia's "On this day": ` + events.map((e) => `${year(e.year)}: ${e.text}`).join(' | '),
+    answer,
+    quick: answer,
+    source: { kind: 'Events', label: `Wikipedia: ${name}`, url: `https://en.wikipedia.org/wiki/${MONTH_NAMES[date.month - 1]}_${date.day}` },
+  };
+}
+
+// ---------- Books ----------
+
+// "Who wrote The Hobbit?" -> { title: "The Hobbit" }
+// "What books did Mark Twain write?" -> { author: "Mark Twain" }
+const BOOK_PATTERNS = [
+  [/^(?:(?:do you know|can you tell me)\s+)?who\s+(?:wrote|authored|penned|is the author of|was the author of|is the writer of|was the writer of)\s+(?:the\s+(?:book|novel)\s+)?(.+)$/i, 'title'],
+  [/^(?:who(?:'s| is)\s+the\s+author\s+of|author\s+of)\s+(?:the\s+(?:book|novel)\s+)?(.+)$/i, 'title'],
+  [/^(?:when|what year)\s+was\s+(?:the\s+(?:book|novel)\s+)(.+?)\s+(?:published|written)$/i, 'title'],
+  [/^(?:what|which)\s+(?:other\s+|famous\s+|popular\s+|good\s+)?(?:books|novels)\s+(?:did|has|have)\s+(.+?)\s+(?:write|written|wrote|published|publish)$/i, 'author'],
+  [/^what\s+else\s+(?:did|has)\s+(.+?)\s+(?:write|written)$/i, 'author'],
+  [/^(?:(?:list|show me|name)\s+(?:some\s+|the\s+)?)?(?:(?:what are\s+)?(?:some\s+)?(?:good\s+|popular\s+|famous\s+|best\s+)?)(?:books|novels)\s+(?:written\s+)?by\s+(.+)$/i, 'author'],
+];
+
+export function bookQuestion(question) {
+  const q = question.trim().replace(/[?.!]+$/, '');
+  for (const [pattern, kind] of BOOK_PATTERNS) {
+    const match = q.match(pattern);
+    if (match && match[1].trim().length >= 2) return { [kind]: match[1].trim() };
+  }
+  return null;
+}
+
+const bookName = (text) => plainName(text.replace(/^(?:the|a|an)\s+/i, '').replace(/:.*$/, ''));
+// Every word of the name asked about is in the author's name: "Tolkien" is
+// "J.R.R. Tolkien", and "mark twain" is "Mark Twain".
+const authorMatches = (asked, name) => plainName(asked).split(' ').every((word) => plainName(name).split(' ').includes(word));
+
+// One try, not two: when Open Library is slow, Wikipedia's answer comes
+// sooner than a second wait would.
+async function openLibrary(params) {
+  return fetchJsonOnce(
+    `https://openlibrary.org/search.json?${params}&fields=title,author_name,first_publish_year,edition_count&limit=20`,
+    4000
+  );
+}
+
+async function bookTitleFact(title) {
+  const data = await openLibrary(`title=${encodeURIComponent(title)}`);
+  const book = (data.docs || [])
+    .filter((doc) => doc.title && doc.author_name && bookName(doc.title) === bookName(title))
+    .sort((a, b) => (b.edition_count || 0) - (a.edition_count || 0))[0];
+  if (!book) return null;
+  const authors = book.author_name.slice(0, 2).join(' and ');
+  const answer = `**${book.title}** was written by **${authors}**${book.first_publish_year ? `, first published in ${book.first_publish_year}` : ''}.`;
+  return {
+    fact: `Open Library: "${book.title}" by ${book.author_name.join(', ')}, first published ${book.first_publish_year || 'year unknown'}, ${book.edition_count || 1} editions.`,
+    answer,
+    quick: answer,
+    source: { kind: 'Book details', label: 'Open Library', url: `https://openlibrary.org/search?q=${encodeURIComponent(title)}` },
+  };
+}
+
+async function booksByFact(author) {
+  const data = await openLibrary(`author=${encodeURIComponent(author)}&sort=editions`);
+  const docs = (data.docs || []).filter((doc) => doc.title && (doc.author_name || []).some((name) => authorMatches(author, name)));
+  if (!docs.length) return null;
+  const name = docs[0].author_name.find((n) => authorMatches(author, n));
+  const seen = new Set();
+  const books = docs.filter((doc) => {
+    const key = bookName(doc.title);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const shown = books.slice(0, 8).map((doc) => `- ${doc.title}${doc.first_publish_year ? ` (${doc.first_publish_year})` : ''}`);
+  const answer = `**Books by ${name}**, most printed first, from Open Library:\n\n${shown.join('\n')}`;
+  return {
+    fact: `Open Library, books by ${name}, most editions first: ` + books.slice(0, 12).map((d) => `${d.title} (${d.first_publish_year || '?'})`).join('; '),
+    answer,
+    quick: answer,
+    source: { kind: 'Books', label: 'Open Library', url: `https://openlibrary.org/search?author=${encodeURIComponent(name)}` },
+  };
+}
+
+// Open Library answers "who wrote" only for a book: the Wikipedia article
+// says it's one, or the question does. "Who wrote Bohemian Rhapsody?" is a
+// song, and a book of the same name would give the wrong answer.
+const BOOK_ARTICLE = /\b(novel|novella|book|books|poem|poems|poetry|play|memoir|autobiography|short story|story collection|series of|children's|fantasy|nonfiction|non-fiction|textbook|essay)\b/i;
+
+async function bookFact(asked, question) {
+  if (asked.author) {
+    const [books, wiki] = await Promise.allSettled([booksByFact(asked.author), wikipediaFact(asked.author, question)]);
+    if (books.status === 'fulfilled' && books.value) return books.value;
+    const article = wiki.status === 'fulfilled' ? wiki.value : null;
+    if (books.status === 'rejected') {
+      console.warn('Open Library lookup failed', books.reason);
+      return {
+        fact: `${article ? `${article.fact} ` : ''}Open Library couldn't be reached for a list of books by ${asked.author}. Don't guess titles.`,
+        answer: `I couldn't reach Open Library for a list of ${asked.author.replace(/\b[a-z]/g, (c) => c.toUpperCase())}'s books just now. Please ask again in a minute.`,
+        source: article && article.source,
+      };
+    }
+    return article;
+  }
+  // With no book found, the article's opening ("a song by Queen, written by
+  // Freddie Mercury") answers a plain "who wrote" by itself.
+  const [book, wiki] = await Promise.allSettled([bookTitleFact(asked.title), wikipediaFact(asked.title, question)]);
+  const article = wiki.status === 'fulfilled' ? wiki.value : null;
+  const saysBook = /\b(book|novel)\b/i.test(question) || !article || BOOK_ARTICLE.test(article.fact.slice(0, 400));
+  if (book.status === 'rejected') console.warn('Open Library lookup failed', book.reason);
+  if (saysBook && book.status === 'fulfilled' && book.value) {
+    return article ? { ...book.value, fact: `${book.value.fact} ${article.fact}` } : book.value;
+  }
+  return article && { ...article, quick: article.quick || (isPlainAsk(question) ? article.answer : null) };
+}
+
 // ---------- All together ----------
 
 // Returns { facts: [strings for the model], sources: [{kind, label, url}],
@@ -1535,8 +2046,28 @@ export async function lookUp(question) {
 
   const jobs = [];
   const word = wordFromQuestion(question);
+  // When one of these can't load, the answer says it couldn't check, never
+  // that there's nothing to report.
+  const couldNotCheck = (what, answer) => (err) => {
+    console.warn(`${what} lookup failed`, err);
+    return { fact: `${what} lookup: it couldn't be loaded right now. Tell the user you couldn't check. Don't guess.`, answer };
+  };
   if (word) {
     jobs.push(dictionaryFact(word));
+  } else if (isAlertQuestion(question)) {
+    jobs.push(
+      alertFact(question).catch(
+        couldNotCheck('Weather alerts', "I couldn't check for weather alerts just now, so I can't say whether there are any. Please ask again in a minute.")
+      )
+    );
+  } else if (isAirQuestion(question)) {
+    jobs.push(airFact(question).catch(couldNotCheck('Air quality', "I couldn't load the air quality just now. Please ask again in a minute.")));
+  } else if (isQuakeQuestion(question)) {
+    jobs.push(
+      quakeFact(question).catch(
+        couldNotCheck('Earthquake', "I couldn't check the USGS earthquake list just now, so I can't say whether there were any. Please ask again in a minute.")
+      )
+    );
   } else if (isSunQuestion(question)) {
     jobs.push(
       sunFact(question).catch((err) => {
@@ -1558,6 +2089,14 @@ export async function lookUp(question) {
         };
       })
     );
+  } else if (!math && onThisDayDate(question)) {
+    jobs.push(
+      onThisDayFact(onThisDayDate(question)).catch(
+        couldNotCheck('On this day', "I couldn't load Wikipedia's list of events for that day just now. Please ask again in a minute.")
+      )
+    );
+  } else if (!math && bookQuestion(question)) {
+    jobs.push(bookFact(bookQuestion(question), question));
   } else if (!math) {
     const subject = wikiSubject(question);
     if (subject) {
@@ -1622,8 +2161,21 @@ export function followUpQuestion(question, previous) {
   const prev = previous.trim().replace(/[?.!]+$/, '');
   if (!more) return null;
 
-  // Weather and sun times: another day, or another place.
-  if (isWeatherQuestion(prev) || isSunQuestion(prev)) {
+  // History: another day ("what about July 4").
+  if (onThisDayDate(prev)) {
+    const asked = `What happened on ${more.replace(/^on\s+/i, '')}?`;
+    return onThisDayDate(asked) ? asked : null;
+  }
+
+  // Books: another book, or another author.
+  const book = bookQuestion(prev);
+  if (book && !NOT_A_FOLLOW_UP.test(more)) {
+    return book.author ? `What books did ${more} write?` : `Who wrote ${more}?`;
+  }
+
+  // Weather, sun times, alerts, air quality and earthquakes: another day, or
+  // another place.
+  if (isWeatherQuestion(prev) || isSunQuestion(prev) || isAlertQuestion(prev) || isAirQuestion(prev) || isQuakeQuestion(prev)) {
     if (TIME_PHRASE.test(more)) return tidy(`${prev.replace(TIME_IN_QUESTION, '')} ${more}`);
     if (holidayIn(more)) return tidy(`${prev.replace(TIME_IN_QUESTION, '')} on ${more.replace(/^on\s+/i, '')}`);
     const place = more.replace(/^(?:in|for|at)\s+/i, '');
