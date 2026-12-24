@@ -1620,7 +1620,7 @@ async function airFact(question) {
       lines.push(
         `Right now the air quality ${where} is **${band.name}** (US AQI ${Math.round(c.us_aqi)}), ` +
           `with fine particles (PM2.5) at ${Math.round(c.pm2_5)} µg/m³.` +
-          (maxAqi != null && aqiBand(maxAqi).name !== band.name ? ` Later today it may reach ${aqiBand(maxAqi).name} (AQI ${Math.round(maxAqi)}).` : '') +
+          (maxAqi != null && maxAqi >= c.us_aqi + 10 && aqiBand(maxAqi).name !== band.name ? ` Later today it may reach ${aqiBand(maxAqi).name} (AQI ${Math.round(maxAqi)}).` : '') +
           (band.advice ? ` ${band.advice}` : '')
       );
     } else if (maxAqi != null) {
@@ -1629,7 +1629,8 @@ async function airFact(question) {
     }
   }
   if (wantsUv && uvMax != null) {
-    const band = uvBand(uvMax);
+    // Banded by the number shown, so "3" never reads as low.
+    const band = uvBand(Math.round(uvMax));
     const now = day === 0 && c.uv_index != null ? ` It's ${Math.round(c.uv_index)} right now.` : '';
     lines.push(`${dayName} the UV index ${where} peaks at **${Math.round(uvMax)}** (${band.name}).${now} ${band.advice}`);
   }
@@ -1725,9 +1726,13 @@ async function quakeFact(question) {
   } else {
     const shown = quakes.slice(0, 5);
     const biggest = quakes.reduce((a, b) => (b.properties.mag > a.properties.mag ? b : a));
+    // The list stops at 20, so a full list has no count.
+    const heading =
+      quakes.length === 20
+        ? `**${global ? 'The largest earthquakes' : 'Recent earthquakes'} of magnitude ${minimum} or more ${area}**`
+        : `**${quakes.length} earthquake${quakes.length === 1 ? '' : 's'} of magnitude ${minimum} or more ${area}**`;
     answer =
-      `**${quakes.length === 20 ? 'At least 20' : quakes.length} earthquake${quakes.length === 1 ? '' : 's'} of magnitude ${minimum} or more ${area}** ` +
-      `in the ${span}, ${global ? 'largest' : 'newest'} first:\n\n` +
+      `${heading} in the ${span}, ${global ? 'largest' : 'newest'} first:\n\n` +
       shown.map(line).join('\n') +
       (!global && quakes.length > 5 && !shown.includes(biggest)
         ? `\n\nThe largest was M ${biggest.properties.mag.toFixed(1)} ${biggest.properties.place}, ${when(biggest.properties.time)}.`
@@ -1841,9 +1846,12 @@ const bookName = (text) => plainName(text.replace(/^(?:the|a|an)\s+/i, '').repla
 // "J.R.R. Tolkien", and "mark twain" is "Mark Twain".
 const authorMatches = (asked, name) => plainName(asked).split(' ').every((word) => plainName(name).split(' ').includes(word));
 
+// One try, not two: when Open Library is slow, Wikipedia's answer comes
+// sooner than a second wait would.
 async function openLibrary(params) {
-  return fetchJson(
-    `https://openlibrary.org/search.json?${params}&fields=title,author_name,first_publish_year,edition_count&limit=20`
+  return fetchJsonOnce(
+    `https://openlibrary.org/search.json?${params}&fields=title,author_name,first_publish_year,edition_count&limit=20`,
+    4000
   );
 }
 
