@@ -1593,22 +1593,29 @@ async function airFact(question) {
   const data = await fetchJson(
     'https://air-quality-api.open-meteo.com/v1/air-quality?timezone=auto&forecast_days=7' +
       `&latitude=${location.latitude}&longitude=${location.longitude}` +
-      '&current=us_aqi,pm2_5,ozone,uv_index&hourly=us_aqi&daily=uv_index_max'
+      '&current=us_aqi,pm2_5,ozone,uv_index&hourly=us_aqi,uv_index'
   );
   if (data.error) throw new Error(data.reason || 'air quality lookup failed');
   const c = data.current || {};
-  const days = (data.daily && data.daily.time) || [];
+  // The air quality service gives hours, not days, so each day's worst AQI
+  // and highest UV come from its hours.
+  const hours = (data.hourly && data.hourly.time) || [];
+  const days = [...new Set(hours.map((time) => time.slice(0, 10)))];
   const day = Math.min(dayAsked(question, days), Math.max(days.length - 1, 0));
   const dayName =
     day === 0 ? 'Today' : day === 1 ? 'Tomorrow' : new Date(`${days[day]}T12:00`).toLocaleDateString('en-US', { weekday: 'long' });
-  // The worst hour of the day asked about.
-  const hours = (data.hourly && data.hourly.time) || [];
-  // For today, only the hours still to come.
-  const dayAqi = hours
-    .map((time, i) => (time.startsWith(days[day]) && (day > 0 || !c.time || time >= c.time) ? data.hourly.us_aqi[i] : null))
-    .filter((value) => value != null);
+  // The worst hour of the day asked about. For today's air, only the hours
+  // still to come.
+  const dayValues = (name, upcoming) =>
+    hours
+      .map((time, i) =>
+        time.startsWith(days[day]) && (!upcoming || day > 0 || !c.time || time >= c.time) ? (data.hourly[name] || [])[i] : null
+      )
+      .filter((value) => value != null);
+  const dayAqi = dayValues('us_aqi', true);
   const maxAqi = dayAqi.length ? Math.max(...dayAqi) : null;
-  const uvMax = data.daily && data.daily.uv_index_max ? data.daily.uv_index_max[day] : null;
+  const dayUv = dayValues('uv_index', false);
+  const uvMax = dayUv.length ? Math.max(...dayUv) : null;
 
   const wantsUv = /\b(uv|ultraviolet|sunscreen|sunburn)\b/i.test(question);
   const wantsAir = !wantsUv || /\b(air|aqi|pollution|smog|ozone|pm ?2\.?5|pm ?10|inversion|smoke|haze)\b/i.test(question);
@@ -1735,7 +1742,8 @@ async function quakeFact(question) {
       `${heading} in the ${span}, ${global ? 'largest' : 'newest'} first:\n\n` +
       shown.map(line).join('\n') +
       (!global && quakes.length > 5 && !shown.includes(biggest)
-        ? `\n\nThe largest was M ${biggest.properties.mag.toFixed(1)} ${biggest.properties.place}, ${when(biggest.properties.time)}.`
+        ? // Only the 20 newest are fetched, so a full list can't name the period's largest.
+          `\n\nThe largest${quakes.length === 20 ? ' of these 20' : ''} was M ${biggest.properties.mag.toFixed(1)} ${biggest.properties.place}, ${when(biggest.properties.time)}.`
         : '');
   }
   return {
