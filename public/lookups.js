@@ -1359,7 +1359,8 @@ const SAME_MEANING = [
   ['start', 'started', 'began', 'begin', 'beginning', 'broke'],
   ['end', 'ended', 'ending', 'surrendered'],
   ['discover', 'discovered', 'discovery', 'discoverer'],
-  ['invent', 'invented', 'invention', 'inventor', 'invents'],
+  // A first patent is as near as Wikipedia comes for the telephone.
+  ['invent', 'invented', 'invention', 'inventor', 'invents', 'patent', 'patented'],
   ['paint', 'painted', 'painting', 'painter'],
   ['found', 'founded', 'founder', 'founding'],
   ['build', 'built', 'builder', 'constructed'],
