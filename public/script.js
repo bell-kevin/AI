@@ -62,8 +62,6 @@ const CPU_MODEL = {
 };
 // Adding ?slowmode to the address tries slow mode in any browser, for testing.
 const FORCE_SLOW_MODE = new URLSearchParams(window.location.search).has('slowmode');
-// TEMPORARY TEST HOOK: ?bigtext makes the text as large as a phone set to large text.
-if (new URLSearchParams(window.location.search).has('bigtext')) document.documentElement.style.fontSize = '175%';
 const SLOW_MODE_NOTE = "Slow mode: this browser can't use the graphics chip";
 
 // Whether the WebGPU models can run here: a graphics adapter with 16-bit
@@ -1323,11 +1321,6 @@ class ChatBot {
   // question from the visitor lifts that, even while that load is running.
   loadEngine({ onlySaved = false } = {}) {
     if (!onlySaved) this.onlySaved = false;
-    // TEMPORARY TEST HOOK: ?holdmodel keeps the model from ever loading.
-    if (new URLSearchParams(window.location.search).has('holdmodel')) {
-      this.enginePromise = this.enginePromise || new Promise(() => {});
-      this.setStatus('Downloading Qwen3.5 2B: 170 MB of ~1 GB (17%) [test hold]', 0.17);
-    }
     if (this.enginePromise) return this.enginePromise;
     this.onlySaved = onlySaved;
 
@@ -1918,8 +1911,7 @@ class ChatBot {
       const container = this.messagesContainer;
       let target = container.scrollHeight;
       const answer = this.answerOnTop;
-      // TEMPORARY TEST HOOK: ?oldscroll scrolls the way it did before PR 254.
-      if (answer && answer.isConnected && !new URLSearchParams(window.location.search).has('oldscroll')) {
+      if (answer && answer.isConnected) {
         const answerTop =
           answer.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
         target = Math.min(target, Math.max(0, answerTop - 8));
