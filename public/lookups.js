@@ -573,6 +573,13 @@ export function isSimpleWeatherQuestion(question) {
   return rest === '';
 }
 
+// "an 8%", "an 11%", "an 18%", "an 80%", but "a 7%": numbers said with a
+// vowel sound first.
+export function aOrAn(number) {
+  const n = Math.round(Math.abs(Number(number)));
+  return /^(8|11|18)$|^8\d$|^8\d\d$|^1[18]\d\d\d$/.test(String(n)) ? 'an' : 'a';
+}
+
 const dayOfWeek = (date) => new Date(`${date}T12:00`).getDay();
 
 // The forecast days for "this weekend": the coming Saturday and Sunday, or
@@ -627,7 +634,7 @@ async function weatherFact(question) {
     'https://api.open-meteo.com/v1/forecast?timezone=auto&forecast_days=7' +
     `&latitude=${location.latitude}&longitude=${location.longitude}` +
     '&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m' +
-    '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max' +
+    '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,cloud_cover_mean' +
     // Asks for a week, so "on Saturday" has a day to answer from.
     (fahrenheit ? '&temperature_unit=fahrenheit&wind_speed_unit=mph' : '');
   const data = await fetchJson(url);
@@ -635,12 +642,28 @@ async function weatherFact(question) {
   const c = data.current;
   const d = data.daily;
   const round = (n) => Math.round(n);
-  // A day's weather code is the worst weather expected at any point that day,
-  // so it can say fog while the sky is clear right now.
+  // A day's weather code is the worst weather expected in any hour of it, so
+  // a day with drizzle in two hours and an 8% chance of rain or snow gets the
+  // code for drizzle. The words for a day go by its chance instead: under 30%
+  // the sky (from the day's average cloud cover), 30 to 59% "a chance of"
+  // the rain or snow, and from 60% the rain or snow itself.
+  const chanceOf = (i) => d.precipitation_probability_max[i] ?? 0;
+  const dayLook = (i) => {
+    const code = d.weather_code[i];
+    const kind = WEATHER_CODES[code] || 'mixed weather';
+    if (STEADY_CODES.has(code)) return kind;
+    if (code === 45 || code === 48) return `${kind} at times`;
+    const chance = chanceOf(i);
+    if (chance >= 60) return `${kind} at times`;
+    if (chance >= 30) return `a chance of ${kind}`;
+    const cloud = d.cloud_cover_mean ? d.cloud_cover_mean[i] : null;
+    if (cloud == null) return 'mostly dry';
+    return cloud < 20 ? 'clear' : cloud < 40 ? 'mostly clear' : cloud < 70 ? 'partly cloudy' : cloud < 90 ? 'mostly cloudy' : 'cloudy';
+  };
   const days = d.time.map((day, i) => {
     const name = i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : new Date(`${day}T12:00`).toLocaleDateString('en-US', { weekday: 'long' });
     return (
-      `${name}: ${WEATHER_CODES[d.weather_code[i]] || 'mixed weather'}, ` +
+      `${name}: ${dayLook(i)}, ` +
       `high ${round(d.temperature_2m_max[i])}${unit}, low ${round(d.temperature_2m_min[i])}${unit}, ` +
       `${d.precipitation_probability_max[i] ?? 0}% chance of rain or snow`
     );
@@ -653,13 +676,11 @@ async function weatherFact(question) {
   const dayName = (i) =>
     i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : new Date(`${d.time[i]}T12:00`).toLocaleDateString('en-US', { weekday: 'long' });
   const dayLine = (i) => {
-    const code = d.weather_code[i];
-    const sky = WEATHER_CODES[code] || 'mixed weather';
-    const look = STEADY_CODES.has(code) ? sky : `${sky} at times`;
+    const look = dayLook(i);
     return (
       `${look[0].toUpperCase()}${look.slice(1)}, with a high of ${round(d.temperature_2m_max[i])}${unit} ` +
-      `and a low of ${round(d.temperature_2m_min[i])}${unit}, and a ` +
-      `${d.precipitation_probability_max[i] ?? 0}% chance of rain or snow.`
+      `and a low of ${round(d.temperature_2m_min[i])}${unit}, and ${aOrAn(chanceOf(i))} ` +
+      `${chanceOf(i)}% chance of rain or snow.`
     );
   };
   const inPlace = location.label === 'your location' ? 'where you are' : `in ${location.label}`;
@@ -696,7 +717,7 @@ async function weatherFact(question) {
       `Right now: ${WEATHER_CODES[c.weather_code] || 'mixed weather'}, ` +
       `${round(c.temperature_2m)}${unit} (feels like ${round(c.apparent_temperature)}${unit}), ` +
       `humidity ${c.relative_humidity_2m}%, wind ${round(c.wind_speed_10m)} ${wind}. ` +
-      `Forecast, where each day's conditions are the worst expected at any time that day: ${shownDays.join('. ')}. ` +
+      `Forecast: ${shownDays.join('. ')}. ` +
       'Say which place this weather is for, and keep "right now" apart from the day\'s forecast.',
     source: {
       kind: location.label === 'your location' ? 'Weather for your location' : `Weather for ${location.label}`,
@@ -1326,6 +1347,20 @@ function detailAnswer(page, subject, question) {
   return `${best}\n\nThat's from Wikipedia's article on ${page.title}.`;
 }
 
+// Wikipedia's plain text drops a pronunciation and leaves its punctuation:
+// "Alan Mathison Turing (; 23 June 1912 – 7 June 1954)". Brackets with words
+// in them, like "[O.S. February 11, 1731]", stay as they are.
+export function tidyExtract(text) {
+  return text
+    .replace(/\(\s*(?:[;,]\s*)+/g, '(')
+    .replace(/(?:\s*[;,])+\s*\)/g, ')')
+    .replace(/\s*\(\s*\)|\s*\[\s*\]/g, '')
+    .replace(/\(\s+/g, '(')
+    .replace(/\s+\)/g, ')')
+    .replace(/[ \t]+([,.;:])/g, '$1')
+    .replace(/[ \t]{2,}/g, ' ');
+}
+
 // In the US, "the civil war" is the American one; Wikipedia's best match for
 // it is the article about civil wars in general.
 const US_MEANING = { 'civil war': 'American Civil War', 'the civil war': 'American Civil War' };
@@ -1342,6 +1377,7 @@ async function wikipediaFact(subject, question = '', { exact = false } = {}) {
     encodeURIComponent(subject);
   const data = await fetchJson(url);
   const pages = ((data.query && data.query.pages) || []).sort((a, b) => a.index - b.index);
+  for (const p of pages) if (p.extract) p.extract = tidyExtract(p.extract);
   // An article with exactly the name asked about comes first, so "abraham
   // lincoln" is the president and not "Abraham Lincoln: Vampire Hunter".
   pages.sort((a, b) => sameName(b.title, subject) - sameName(a.title, subject));
