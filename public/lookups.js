@@ -1326,7 +1326,12 @@ function detailAnswer(page, subject, question) {
   return `${best}\n\nThat's from Wikipedia's article on ${page.title}.`;
 }
 
+// In the US, "the civil war" is the American one; Wikipedia's best match for
+// it is the article about civil wars in general.
+const US_MEANING = { 'civil war': 'American Civil War', 'the civil war': 'American Civil War' };
+
 async function wikipediaFact(subject, question = '', { exact = false } = {}) {
+  subject = US_MEANING[subject.trim().toLowerCase()] || subject;
   const url =
     'https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&origin=*' +
     '&generator=search&gsrlimit=3&prop=extracts|info&inprop=url&exintro=1&explaintext=1' +
