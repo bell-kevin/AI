@@ -1183,6 +1183,8 @@ export function wikiSubject(question) {
   // The date and time come from the device, not Wikipedia.
   if (/^what (time|day|date|year|month) is it\b/i.test(q)) return null;
   const patterns = [
+    // "What about Abraham Lincoln?" with nothing before it to follow up on.
+    /^(?:what|how)\s+about\s+(?:the\s+)?([a-z].*)$/i,
     /^(?:who|what)\s+(?:is|was|are|were)\s+(?:the\s+)?(.+)$/i,
     /^(?:who|what)'s\s+(?:the\s+)?(.+)$/i,
     /^(?:where|when)\s+(?:is|was|are|were|did|does|do)\s+(?:the\s+)?(.+)$/i,
@@ -1274,6 +1276,9 @@ async function wikipediaFact(subject, question = '', { exact = false } = {}) {
     encodeURIComponent(subject);
   const data = await fetchJson(url);
   const pages = ((data.query && data.query.pages) || []).sort((a, b) => a.index - b.index);
+  // An article with exactly the name asked about comes first, so "abraham
+  // lincoln" is the president and not "Abraham Lincoln: Vampire Hunter".
+  pages.sort((a, b) => sameName(b.title, subject) - sameName(a.title, subject));
   const page = pages.find(
     (p) =>
       p.extract &&
@@ -1574,6 +1579,7 @@ export function followUpQuestion(question, previous) {
   }
 
   // Wikipedia: another subject ("what about Abraham Lincoln").
+  if (bareTopic(prev)) return more;
   const subject = wikiSubject(prev);
   if (subject) {
     const thing = more.replace(/^the\s+/i, '');
