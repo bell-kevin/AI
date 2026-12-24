@@ -1455,7 +1455,11 @@ async function wikipediaArticle(subject, question = '', { exact = false } = {}) 
     '&generator=search&gsrlimit=3&prop=extracts|info&inprop=url&exintro=1&explaintext=1' +
     // A question after one detail gets the article's whole opening, since a
     // number like how many died can be at its end.
-    (DETAIL_QUESTION.test(question.trim()) ? '' : `&exsentences=${EXPLAIN_QUESTION.test(question) ? 8 : 3}`) +
+    // A question about a cause gets the whole opening too: "The causes of
+    // World War I included..." is its fifth sentence.
+    (DETAIL_QUESTION.test(question.trim()) || EXPLAIN_QUESTION.test(question)
+      ? ''
+      : '&exsentences=3') +
     '&redirects=1&gsrsearch=' +
     encodeURIComponent(subject);
   const data = await fetchJson(url);
@@ -1480,10 +1484,14 @@ async function wikipediaArticle(subject, question = '', { exact = false } = {}) 
       source: { kind: 'Facts', label: `Wikipedia: ${page.title}`, url: page.fullurl },
     };
   }
+  const answer = await articleAnswer(page, subject, question);
   return {
     // At most about 3,000 characters, so a long opening still leaves the model
-    // room for the conversation and its answer.
-    fact: `Wikipedia article "${page.title}": ${summaryOf(page.extract, 2400, 3000)}`,
+    // room for the conversation and its answer. An answer from further into
+    // the article goes with it, so the 2B has it too.
+    fact:
+      `Wikipedia article "${page.title}": ${summaryOf(page.extract, 2400, 3000)}` +
+      (answer.fromSection ? `\n\nFrom its section "${answer.fromSection}": ${answer.text}` : ''),
     // Only when the article is plainly the one asked about.
     quick:
       PLAIN_FACT_QUESTION.test(question.trim()) &&
@@ -1496,16 +1504,141 @@ async function wikipediaArticle(subject, question = '', { exact = false } = {}) 
     // A question after one detail ("How many died in the Civil War?") gets the
     // article's sentence that says it, when one plainly does; otherwise the
     // article's opening.
-    answer: DETAIL_QUESTION.test(question.trim())
-      ? // With no sentence that plainly answers it, the article's opening, so
-        // the small model doesn't retell it: asked when the Berlin Wall fell,
-        // it said October 3, 1989.
-        detailAnswer(page, subject, question) || summaryOf(page.extract)
-      : EXPLAIN_QUESTION.test(question)
-        ? summaryOf(page.extract, 450, 1000)
-        : summaryOf(page.extract),
+    answer: answer.text,
     source: { kind: 'Facts', label: `Wikipedia: ${page.title}`, url: page.fullurl },
   };
+}
+
+// What the small model shows for a question about an article, in the
+// article's own words. A question after one detail ("How many died in the
+// Civil War?") gets the sentence that says it, when one plainly does;
+// otherwise the opening, so the small model doesn't retell it: asked when the
+// Berlin Wall fell, it said October 3, 1989. A question about a cause gets
+// the sentence that names it. When the opening has neither, the article's
+// Causes, Background or History section is looked at too, with two more
+// requests: "who invented the light bulb" is answered there, not in the
+// opening.
+async function articleAnswer(page, subject, question) {
+  if (DETAIL_QUESTION.test(question.trim())) {
+    const found = detailAnswer(page, subject, question);
+    if (found) return { text: found };
+    if (/^who\b/i.test(question.trim())) {
+      const section = await articleSection(page.title, ['history', 'invention', 'discovery', 'development', 'background']);
+      const inSection = section && detailAnswer({ ...page, extract: section.text }, subject, question);
+      if (inSection) {
+        // With the sentence after it: "They conclude that Edison's version
+        // was the first practical implementation..."
+        const said = inSection.replace(/\n\nThat's from Wikipedia's article on .*$/, '');
+        const sentences = sentencesOf(section.text);
+        const next = sentences[sentences.indexOf(said) + 1];
+        return {
+          text: `${next && said.length + next.length < 700 ? `${said} ${next}` : said}\n\n${fromSectionLine(page.title, section.name)}`,
+          fromSection: section.name,
+        };
+      }
+    }
+    return { text: summaryOf(page.extract) };
+  }
+  if (!EXPLAIN_QUESTION.test(question)) return { text: summaryOf(page.extract) };
+  const opening = summaryOf(page.extract, 450, 1000);
+  if (!CAUSE_QUESTION.test(question)) return { text: opening };
+  const first = sentencesOf(page.extract)[0] || '';
+  const cause = causeSentences(page.extract);
+  if (cause) return { text: cause.startsWith(first) ? cause : `${first}\n\n${cause}` };
+  // "...seceded from the Union to preserve the institution of slavery"
+  // already says why.
+  if (CAUSE_HINT.test(opening)) return { text: opening };
+  const section = await articleSection(page.title, ['causes', 'origins', 'background', 'prelude', 'history']);
+  if (!section) return { text: opening };
+  const inSection = causeSentences(section.text, true) || summaryOf(section.text, 300, 800);
+  return {
+    text: `${first}\n\n${inSection}\n\n${fromSectionLine(page.title, section.name)}`,
+    fromSection: section.name,
+  };
+}
+
+const fromSectionLine = (title, name) => `That's from the ${name} part of Wikipedia's article on ${title}.`;
+
+// Questions that ask why something happened, not just to explain it.
+const CAUSE_QUESTION =
+  /\b(?:why|cause[sd]?|causing|reasons?|led to|lead to|start(?:ed|s)?|began|begin|trigger(?:ed)?|origins?|issues?|problems?|conflict)\b|\babout(?:\s+what)?\s*\??$/i;
+// A sentence that names a cause.
+const CAUSE_SENTENCE =
+  /\b(?:causes?\s+of|caused\s+by|(?:was|were)\s+caused|rooted\s+in|origins?\s+of|(?:main|primary|immediate|root|central|principal|underlying|chief)\s+(?:causes?|reasons?|issues?|conflict))\b/i;
+// Wording that says why, though less plainly.
+const CAUSE_HINT = /\b(?:because|due to|led to|leading to|in order to|to preserve|reasons?|resulted from|stemmed from|over whether)\b/i;
+
+function sentencesOf(extract) {
+  const text = extract.replace(/\s+/g, ' ').trim();
+  // Sentence ends, as in summaryOf: "U.S." or "Robert E. Lee" doesn't end one.
+  const ends = [...text.matchAll(/(?<![A-Z]|\b[A-Z][a-z]|\b(?:St|Mt|Dr|Mr|Mrs|Ms|Jr|Sr|U\.S))[.!?](?=\s+[A-Z(]|$)/g)].map(
+    (m) => m.index + 1
+  );
+  return ends.map((end, i) => text.slice(i ? ends[i - 1] : 0, end).trim());
+}
+
+// The first sentence that names a cause and the one after it ("Tensions in
+// the Balkans reached a breaking point..."), or null. With hints, a sentence
+// that only says "because" or "led to" counts when none names a cause.
+function causeSentences(extract, hints = false) {
+  const sentences = sentencesOf(extract);
+  let at = sentences.findIndex((sentence) => CAUSE_SENTENCE.test(sentence));
+  if (at < 0 && hints) at = sentences.findIndex((sentence) => CAUSE_HINT.test(sentence));
+  if (at < 0) return null;
+  const two = `${sentences[at]} ${sentences[at + 1] || ''}`.trim();
+  return two.length <= 700 ? two : sentences[at];
+}
+
+// The opening paragraphs of an article's first section named like one of
+// these, before any part inside it, as plain text: { name, text }, or null.
+// Two small requests: the article's list of sections, then that section.
+async function articleSection(title, names) {
+  try {
+    const base =
+      'https://en.wikipedia.org/w/api.php?action=parse&format=json&formatversion=2&origin=*&redirects=1&page=' +
+      encodeURIComponent(title);
+    const toc = await fetchJson(`${base}&prop=tocdata`);
+    const sections = ((toc.parse && toc.parse.tocdata && toc.parse.tocdata.sections) || []).map((section) => ({
+      ...section,
+      name: htmlToText(section.line),
+    }));
+    let section = null;
+    for (const name of names) {
+      section = sections.find((s) => s.tocLevel === 1 && new RegExp(`^${name}`, 'i').test(s.name));
+      if (section) break;
+    }
+    if (!section) return null;
+    const data = await fetchJson(`${base}&prop=text&disableeditsection=1&section=${section.index}`);
+    const text = sectionParagraphs((data.parse && data.parse.text) || '');
+    return text.length > 80 ? { name: section.name, text } : null;
+  } catch {
+    return null;
+  }
+}
+
+// A section's own paragraphs, up to its first part, without notes like
+// "[12]" or "[citation needed]".
+export function sectionParagraphs(html) {
+  const head = html.split(/<div class="mw-heading mw-heading[3-6]|<h[3-6][\s>]/)[0];
+  const paragraphs = [...head.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/g)].map((m) => htmlToText(m[1]));
+  return paragraphs.filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+}
+
+export function htmlToText(html) {
+  return html
+    .replace(/<sup\b[\s\S]*?<\/sup>/g, '')
+    .replace(/<style\b[\s\S]*?<\/style>/g, '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16)))
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .replace(/\[(?:\d+|[a-z]|citation needed|note \d+)\]/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 // ---------- Shared by the place lookups below ----------
