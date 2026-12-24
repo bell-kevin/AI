@@ -62,6 +62,8 @@ const CPU_MODEL = {
 };
 // Adding ?slowmode to the address tries slow mode in any browser, for testing.
 const FORCE_SLOW_MODE = new URLSearchParams(window.location.search).has('slowmode');
+// TEMPORARY TEST HOOK: ?bigtext makes the text as large as a phone set to large text.
+if (new URLSearchParams(window.location.search).has('bigtext')) document.documentElement.style.fontSize = '175%';
 const SLOW_MODE_NOTE = "Slow mode: this browser can't use the graphics chip";
 
 // Whether the WebGPU models can run here: a graphics adapter with 16-bit
