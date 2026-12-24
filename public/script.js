@@ -17,7 +17,7 @@ const SYSTEM_PROMPT =
 // Wikipedia, weather, alerts, air quality, earthquakes, books, history,
 // dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-24l';
+const ASSET_VERSION = '2026-12-24m';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files

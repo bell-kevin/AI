@@ -1155,11 +1155,22 @@ async function freeDictionaryFact(word) {
 // ---------- Wikipedia ----------
 
 const NOT_FACTUAL =
-  /\b(you|your|yourself|i|i'm|me|my|mine|we|our|us)\b|\b(write|draft|compose|rewrite|code|program|script|function|debug|poem|story|essay|email|letter|joke|translate|summari[sz]e|list some|ideas|recipe|plan)\b/i;
+  /\b(you|your|yourself|(?<!\bwar )i|i'm|me|my|mine|we|our|us)\b|\b(write|draft|compose|rewrite|code|program|script|function|debug|poem|story|essay|email|letter|joke|translate|summari[sz]e|list some|ideas|recipe|plan)\b/i;
 
 // "usa", "U.S." and "us civil war" all mean the United States. Done before
 // the "us" check below, which is otherwise about the person asking.
+const ABBREVIATIONS = [
+  [/\b(?:ww ?(?:1|i)|wwi|world war (?:one|1))\b/gi, 'World War I'],
+  [/\b(?:ww ?(?:2|ii)|wwii|world war (?:two|2))\b/gi, 'World War II'],
+  [/\bmlk\b/gi, 'Martin Luther King Jr.'],
+  [/\bjfk\b/gi, 'John F. Kennedy'],
+  [/\bfdr\b/gi, 'Franklin D. Roosevelt'],
+  [/\bnyc\b/gi, 'New York City'],
+  [/\bu\.?k\.?(?=\s|$|[,?!])/gi, 'United Kingdom'],
+];
+
 function namesUnitedStates(text) {
+  for (const [pattern, name] of ABBREVIATIONS) text = text.replace(pattern, name);
   return text
     .replace(/\b(?:u\.s\.a\.?|u\.s\.(?=\s|$)|usa)(?=\s|$|[,?!])/gi, 'United States')
     .replace(/\bus(?=\s+(?!and\b|to\b|a\b|an\b|the\b|about\b|with\b|why\b|how\b|what\b|if\b)[a-z])/gi, (m, offset, whole) =>
@@ -1190,6 +1201,32 @@ function trimAnswerWords(subject) {
 
 // The subject to look up, or null when the question isn't a factual one.
 export function wikiSubject(question) {
+  if (SMALL_TALK.test(question.trim().replace(/[?.!]+$/, ''))) return null;
+  // "who invented the light bulb" is about the light bulb: a search with the
+  // verb found "Edison light bulb", an article on vintage-style bulbs.
+  // "what is the moon made of" is about the Moon, not the article on the
+  // saying "the Moon is made of green cheese".
+  const subject = (findWikiSubject(question) || '').replace(LEADING_VERB, '').replace(TRAILING_ASK, '').trim();
+  return subject && namesATopic(subject, question) ? subject : null;
+}
+
+const LEADING_VERB =
+  /^(?:invented|discovered|painted|wrote|written|built|founded|created|made|designed|composed|directed|sculpted|signed|developed|started|won|killed|shot|assassinated)\s+(?:the\s+|a\s+|an\s+)?(?=\S)/i;
+
+const TRAILING_ASK =
+  /\s+(?:made (?:of|from|out of)|composed of|known for|famous for|used for|good for|located|called|named|like|about|for)$/i;
+
+// Whether a subject names something to look up. "Why did it start?" (it),
+// "what year was it" (year) and "what's the best laptop" (advice) don't.
+function namesATopic(subject, question) {
+  if (NOT_A_LOOKUP.test(question)) return false;
+  const words = subject.split(/[^A-Za-z0-9]+/).filter((w) => w.length >= 2 && !QUESTION_FILLER.has(w.toLowerCase()));
+  if (!words.length) return false;
+  if (words.every((w) => GENERIC_WORDS.has(w.toLowerCase()) || PRONOUN.test(w))) return false;
+  return true;
+}
+
+function findWikiSubject(question) {
   let q = namesUnitedStates(question.trim().replace(/[?.!]+$/, ''));
   // "Tell me about X" asks for facts even though it says "me".
   const tell = q.match(/^(?:please\s+|can you\s+)?(?:tell me about|explain|describe)\s+(?:the\s+)?(.+)$/i);
@@ -1242,7 +1279,7 @@ export function wikiSubject(question) {
 // A name or topic alone, like "thomas edison" or "berlin wall": looked up only
 // when an article has exactly that title. Greetings and thanks aren't topics.
 const SMALL_TALK =
-  /^(hi|hey|hello|yo|thanks|thank you|thanks a lot|ok|okay|yes|no|yeah|yep|nope|sure|cool|nice|great|good|awesome|bye|goodbye|good (morning|afternoon|evening|night|job)|never ?mind|sounds good|of course|no thanks|got it|lol|haha|test|testing|help|more|continue|go on|why|how)$/i;
+  /^(what'?s up|whats new|what's new|sup|hi|hey|hello|yo|thanks|thank you|thanks a lot|ok|okay|yes|no|yeah|yep|nope|sure|cool|nice|great|good|awesome|bye|goodbye|good (morning|afternoon|evening|night|job)|never ?mind|sounds good|of course|no thanks|got it|lol|haha|test|testing|help|more|continue|go on|why|how)$/i;
 
 export function bareTopic(question) {
   const q = question.trim().replace(/[?.!]+$/, '');
@@ -1250,7 +1287,9 @@ export function bareTopic(question) {
   if (words.length < 2 || words.length > 5) return null;
   if (!/^[a-z][a-z.'’ -]*$/i.test(q) || SMALL_TALK.test(q) || NOT_FACTUAL.test(q)) return null;
   if (/^(?:who|what|which|when|where|why|how|is|are|was|were|do|does|did|can|could|will|would|should)\b/i.test(q)) return null;
-  return q;
+  // A question word later on ("magna carta signed when") makes it a question.
+  if (/\b(?:who|what|which|when|where|why|how)\b/i.test(q)) return null;
+  return namesATopic(q, q) ? q : null;
 }
 
 // "Who is Dallin H. Oaks?" or "What was the Berlin Wall?", with nothing more asked.
@@ -1300,10 +1339,10 @@ export function articleMatches(subject, title, extract) {
 
 // "Explain the civil war" or "Why did Rome fall?" needs more than a summary
 // line, or the model fills the gaps from memory and can get them wrong.
-const EXPLAIN_QUESTION = /^(?:please\s+|can you\s+)?(?:explain|describe|tell me about|why|how)\b|\b(cause|causes|caused|reason|reasons|problems?|issues?|history|significance|effects?|impacts?|consequences?|led to)\b/i;
+const EXPLAIN_QUESTION = /^(?:please\s+|can you\s+)?(?:explain|describe|tell me about|why|how)\b|\b(cause|causes|caused|reason|reasons|problems?|issues?|history|significance|effects?|impacts?|consequences?|led to|started|start|began|begin|triggered)\b|\babout(?:\s+what)?\s*\??$|\bwhy\b/i;
 
 const DETAIL_QUESTION =
-  /^(?:how\s+(?:many|much|old|tall|big|long|far|deep|high|fast)|when|where|which|whose|did|does|do|is|are|was|were|can|could|will|would|has|have|had)\b/i;
+  /^(?:who\s+(?:invented|discovered|painted|founded|built|designed|composed|developed)\b|how\s+(?:many|much|old|tall|big|long|far|deep|high|fast)|when|where|which|whose|did|does|do|is|are|was|were|can|could|will|would|has|have|had)\b/i;
 
 // Words a sentence can use for what was asked: "died" is also "dead",
 // "deaths", "killed" and "casualties".
@@ -1319,6 +1358,14 @@ const SAME_MEANING = [
   ['fought', 'served', 'soldiers', 'troops'],
   ['start', 'started', 'began', 'begin', 'beginning', 'broke'],
   ['end', 'ended', 'ending', 'surrendered'],
+  ['discover', 'discovered', 'discovery', 'discoverer'],
+  ['invent', 'invented', 'invention', 'inventor', 'invents'],
+  ['paint', 'painted', 'painting', 'painter'],
+  ['found', 'founded', 'founder', 'founding'],
+  ['build', 'built', 'builder', 'constructed'],
+  ['design', 'designed', 'designer'],
+  ['compose', 'composed', 'composer'],
+  ['develop', 'developed', 'developer'],
 ];
 // "How many people died" asks about deaths, so "people" doesn't have to be there.
 const DETAIL_STOPWORDS = new Set([
@@ -1345,9 +1392,13 @@ function detailAnswer(page, subject, question) {
   const sentences = ends.map((end, i) => text.slice(i ? ends[i - 1] : 0, end).trim());
   let best = null;
   let bestScore = 0;
+  // "Who discovered penicillin?" needs a person's name in the sentence, not
+  // just "discovered": a first and last name, after the sentence's first word.
+  const needsName = /^who\b/i.test(question.trim());
   for (const sentence of sentences) {
     const lower = ` ${sentence.toLowerCase()} `;
     if (needsNumber && !/\d/.test(sentence)) continue;
+    if (needsName && !/\s[A-Z][a-z]+(?:\s+[A-Z]\.)*\s+[A-Z][a-z]+/.test(sentence.replace(/^\S+/, ''))) continue;
     const score = wanted.filter((group) => group.some((w) => new RegExp(`\\b${w}`).test(lower))).length;
     if (score > bestScore) {
       best = sentence.trim();
@@ -1377,7 +1428,27 @@ export function tidyExtract(text) {
 // it is the article about civil wars in general.
 const US_MEANING = { 'civil war': 'American Civil War', 'the civil war': 'American Civil War' };
 
-async function wikipediaFact(subject, question = '', { exact = false } = {}) {
+// Wikipedia's own spelling fix for a search, like "civil war" for "civl
+// war", or null when it has none.
+async function wikipediaSpelling(subject) {
+  const data = await fetchJson(
+    'https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&origin=*' +
+      '&list=search&srinfo=suggestion&srprop=&srlimit=1&srsearch=' +
+      encodeURIComponent(subject)
+  );
+  const suggestion = data.query && data.query.searchinfo && data.query.searchinfo.suggestion;
+  return suggestion && suggestion.toLowerCase() !== subject.toLowerCase() ? suggestion : null;
+}
+
+async function wikipediaFact(subject, question = '', { exact = false, respelled = false } = {}) {
+  const found = await wikipediaArticle(subject, question, { exact });
+  if (found || respelled) return found;
+  // Nothing fit: maybe a word is misspelled ("who was georg washingtin").
+  const fixed = await wikipediaSpelling(subject).catch(() => null);
+  return fixed ? wikipediaFact(fixed, question, { exact, respelled: true }) : null;
+}
+
+async function wikipediaArticle(subject, question = '', { exact = false } = {}) {
   subject = US_MEANING[subject.trim().toLowerCase()] || subject;
   const url =
     'https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&origin=*' +
@@ -1423,10 +1494,13 @@ async function wikipediaFact(subject, question = '', { exact = false } = {}) {
     // what it reads: asked about the Civil War's cause, the 0.8B had the
     // Union fighting to keep slavery.
     // A question after one detail ("How many died in the Civil War?") gets the
-    // article's sentence that says it, when one plainly does; otherwise it
-    // goes to the model.
+    // article's sentence that says it, when one plainly does; otherwise the
+    // article's opening.
     answer: DETAIL_QUESTION.test(question.trim())
-      ? detailAnswer(page, subject, question)
+      ? // With no sentence that plainly answers it, the article's opening, so
+        // the small model doesn't retell it: asked when the Berlin Wall fell,
+        // it said October 3, 1989.
+        detailAnswer(page, subject, question) || summaryOf(page.extract)
       : EXPLAIN_QUESTION.test(question)
         ? summaryOf(page.extract, 450, 1000)
         : summaryOf(page.extract),
@@ -1810,6 +1884,9 @@ async function onThisDayFact(date) {
   const data = await fetchJson(`https://en.wikipedia.org/api/rest_v1/feed/onthisday/selected/${pad(date.month)}/${pad(date.day)}`);
   const events = (data.selected || data.events || [])
     .filter((e) => e && e.text && e.year != null)
+    // Wikipedia's notes about its photo, like "(signature pictured)" or
+    // "(Earthrise pictured)", don't belong in a list without the photo.
+    .map((e) => ({ ...e, text: e.text.replace(/\s*\((?:[^()]*?[\s,])?pictured(?:[\s,][^()]*)?\)/gi, '').replace(/\s+([.,;:])/g, '$1') }))
     .sort((a, b) => a.year - b.year);
   if (!events.length) throw new Error('no events');
   // Six events spread across the years, oldest first.
@@ -1858,7 +1935,7 @@ const authorMatches = (asked, name) => plainName(asked).split(' ').every((word) 
 // sooner than a second wait would.
 async function openLibrary(params) {
   return fetchJsonOnce(
-    `https://openlibrary.org/search.json?${params}&fields=title,author_name,first_publish_year,edition_count&limit=20`,
+    `https://openlibrary.org/search.json?${params}&fields=title,author_name,edition_count&limit=20`,
     4000
   );
 }
@@ -1870,9 +1947,14 @@ async function bookTitleFact(title) {
     .sort((a, b) => (b.edition_count || 0) - (a.edition_count || 0))[0];
   if (!book) return null;
   const authors = book.author_name.slice(0, 2).join(' and ');
-  const answer = `**${book.title}** was written by **${authors}**${book.first_publish_year ? `, first published in ${book.first_publish_year}` : ''}.`;
+  // No year from Open Library: its first_publish_year is the earliest year on
+  // any edition record, typos included, so it gave The Adventures of Tom
+  // Sawyer 1817, before Mark Twain was born. bookFact adds the year when the
+  // Wikipedia article gives it.
+  const answer = `**${book.title}** was written by **${authors}**.`;
   return {
-    fact: `Open Library: "${book.title}" by ${book.author_name.join(', ')}, first published ${book.first_publish_year || 'year unknown'}, ${book.edition_count || 1} editions.`,
+    fact: `Open Library: "${book.title}" by ${book.author_name.join(', ')}, ${book.edition_count || 1} editions.`,
+    authors,
     answer,
     quick: answer,
     source: { kind: 'Book details', label: 'Open Library', url: `https://openlibrary.org/search?q=${encodeURIComponent(title)}` },
@@ -1891,14 +1973,31 @@ async function booksByFact(author) {
     seen.add(key);
     return true;
   });
-  const shown = books.slice(0, 8).map((doc) => `- ${doc.title}${doc.first_publish_year ? ` (${doc.first_publish_year})` : ''}`);
+  // Titles only: Open Library's first-published years can be wrong (see bookTitleFact).
+  const shown = books.slice(0, 8).map((doc) => `- ${doc.title}`);
   const answer = `**Books by ${name}**, most printed first, from Open Library:\n\n${shown.join('\n')}`;
   return {
-    fact: `Open Library, books by ${name}, most editions first: ` + books.slice(0, 12).map((d) => `${d.title} (${d.first_publish_year || '?'})`).join('; '),
+    fact:
+      `Open Library, books by ${name}, most editions first: ` +
+      books.slice(0, 12).map((d) => d.title).join('; ') +
+      ". Don't give publication years unless you are sure of them.",
     answer,
     quick: answer,
     source: { kind: 'Books', label: 'Open Library', url: `https://openlibrary.org/search?author=${encodeURIComponent(name)}` },
   };
+}
+
+// The year a book came out, from its Wikipedia article's opening: "is a
+// 1965 science fiction novel", "was first published in the United Kingdom
+// in December 1884". Not "also published as 1984" (Nineteen Eighty-Four) or
+// "published as two serials (1963–64" (Dune). Null when it doesn't say.
+export function publishedYear(text) {
+  const kind = text.match(/\b(?:is|was)\s+an?\s+(1[0-9]{3}|20[0-9]{2})\b[^.]{0,60}?\b(?:novel|novella|book|poem|play|memoir|collection|story|work)\b/i);
+  if (kind) return kind[1];
+  for (const m of text.matchAll(/\bpublished\b([^.()]{0,80}?)\b(1[0-9]{3}|20[0-9]{2})\b/gi)) {
+    if (/\b(?:in|on)\b/i.test(m[1]) && !/\bas\b/i.test(m[1])) return m[2];
+  }
+  return null;
 }
 
 // Open Library answers "who wrote" only for a book: the Wikipedia article
@@ -1928,9 +2027,87 @@ async function bookFact(asked, question) {
   const saysBook = /\b(book|novel)\b/i.test(question) || !article || BOOK_ARTICLE.test(article.fact.slice(0, 400));
   if (book.status === 'rejected') console.warn('Open Library lookup failed', book.reason);
   if (saysBook && book.status === 'fulfilled' && book.value) {
-    return article ? { ...book.value, fact: `${book.value.fact} ${article.fact}` } : book.value;
+    if (!article) return book.value;
+    const year = publishedYear(article.fact);
+    const answer = year ? `${book.value.answer.replace(/\.$/, '')}, first published in ${year}.` : book.value.answer;
+    return { ...book.value, answer, quick: answer, fact: `${book.value.fact} ${article.fact}` };
   }
   return article && { ...article, quick: article.quick || (isPlainAsk(question) ? article.answer : null) };
+}
+
+// ---------- Any other factual question ----------
+
+// A factual question none of the lookups above recognizes, like "Core issue
+// was what in usa civil war?", is looked up on Wikipedia by its content
+// words, so the small model never answers one from memory alone. Chat,
+// writing help, advice and follow-ups ("why did it start?") go to the model.
+const QUESTION_FILLER = new Set(
+  (
+    'the a an of in on at to for and or nor is was are were be been being am who whom whose what whats when where which how why ' +
+    'did does do done its it he she him his her they them their this that these those from by with as about into than then there here any some much many ' +
+    'tell explain describe info information facts fact know learn more details detail please quick quickly short brief briefly simple ' +
+    'simply basically really actually exactly just like kind sort type ' +
+    'core main key biggest underlying root real basic primary major central issue issues problem problems cause causes caused ' +
+    'reason reasons effect effects impact impacts result results outcome outcomes significance importance purpose summary overview ' +
+    'meaning happened happen happens start started begin began end ended ' +
+    // News and "right now" questions aren't in an encyclopedia.
+    'today tonight tomorrow yesterday now currently current latest recent recently news week ' +
+    // What the question asks about the topic, not the topic: "magna carta
+    // signed when?" is about Magna Carta, not a school whose page says "signed".
+    'signed sign written wrote write invented invent discovered discover built build founded found located ' +
+    'born die died dies made make created painted won win lost fought called named used mean means work works ' +
+    'form forms formed come came get got go went say said'
+  ).split(' ')
+);
+// Words that name no topic alone: "what year was it" is a follow-up.
+const GENERIC_WORDS = new Set('year years date day time people person thing things name place places country way part kind one ones'.split(' '));
+const NOT_A_LOOKUP =
+  /\b(should|shall|could|would|might|can|will you|do you|are you|best|better|worst|good|bad|favorite|favourite|recommend|suggest|opinion|think|feel|advice|help|ideas?|names? for|how to|make|create|build|fix|improve|compare|vs\.?|versus|cheap|price|cost|buy)\b/i;
+const PRONOUN = /\b(it|that|this|they|them|those|these|he|she|him|her|there|then)\b/i;
+
+export function topicFromQuestion(question) {
+  const q = question.trim();
+  if (q.length > 150 || !/[a-z]/i.test(q)) return null;
+  if (NOT_FACTUAL.test(q) || NOT_A_LOOKUP.test(q) || SMALL_TALK.test(q.replace(/[?.!]+$/, ''))) return null;
+  // It has to ask something: a question mark or a question word anywhere.
+  if (!/\?\s*$/.test(q) && !/\b(who|what|whats|when|where|why|how|which|whose)\b/i.test(q)) return null;
+  const words = [
+    ...new Set(
+      namesUnitedStates(q)
+        .replace(/['’]s\b/gi, '')
+        .split(/[^A-Za-z0-9]+/)
+        // "I" stays only as a numeral, as in "World War I".
+        .filter((word) => (word.length >= 2 || /^[IVX]$/.test(word)) && !QUESTION_FILLER.has(word.toLowerCase()))
+    ),
+  ];
+  if (!words.length || words.length > 6) return null;
+  if (words.length === 1 && GENERIC_WORDS.has(words[0].toLowerCase())) return null;
+  // "When did it end?" or "what year did that happen": about the last answer.
+  // "Photosynthesis, how does it work?" names its topic first.
+  if (PRONOUN.test(q) && words.length < 2 && !q.toLowerCase().startsWith(words[0].toLowerCase())) return null;
+  return words.join(' ');
+}
+
+// Every word asked about is in the article found (one may be missing from a
+// long question), so a search can't hand back an article on something else.
+function coversWords(subject, text) {
+  const haystack = text.toLowerCase();
+  const words = subject.toLowerCase().split(/\s+/).filter((w) => !LOOKUP_STOPWORDS.has(w));
+  const found = words.filter((w) => haystack.includes(w.replace(/(?:es|s)$/, ''))).length;
+  return found >= (words.length <= 3 ? words.length : words.length - 1);
+}
+
+const NOT_SURE =
+  "I'm not sure about that, and I couldn't find a Wikipedia article that matches it, so I'd rather not guess. " +
+  'Try asking with the name of the person, place or event.';
+
+async function topicFact(topic, question) {
+  const found = await wikipediaFact(topic, question);
+  if (found && coversWords(topic, `${found.source ? found.source.label : ''} ${found.fact}`)) return found;
+  return {
+    fact: `Wikipedia lookup: no article matched "${topic}". Answer only if you're sure, and say plainly if you aren't.`,
+    answer: NOT_SURE,
+  };
 }
 
 // ---------- All together ----------
@@ -2109,12 +2286,16 @@ export async function lookUp(question) {
               fact:
                 `Wikipedia lookup: no article matched "${subject}". Answer from what you know. ` +
                 "If you're unsure of a specific name, number or date, say so for that detail only.",
+              // The small model says so too, rather than answer from memory.
+              answer: NOT_SURE,
             }
         )
       );
     } else if (bareTopic(question)) {
       // "usa civil war" is the American Civil War.
       jobs.push(wikipediaFact(namesUnitedStates(bareTopic(question)), question, { exact: true }));
+    } else if (topicFromQuestion(question)) {
+      jobs.push(topicFact(topicFromQuestion(question), question));
     }
   }
 
