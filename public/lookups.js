@@ -1485,7 +1485,10 @@ async function wikipediaArticle(subject, question = '', { exact = false } = {}) 
     // article's sentence that says it, when one plainly does; otherwise it
     // goes to the model.
     answer: DETAIL_QUESTION.test(question.trim())
-      ? detailAnswer(page, subject, question)
+      ? // With no sentence that plainly answers it, the article's opening, so
+        // the small model doesn't retell it: asked when the Berlin Wall fell,
+        // it said October 3, 1989.
+        detailAnswer(page, subject, question) || summaryOf(page.extract)
       : EXPLAIN_QUESTION.test(question)
         ? summaryOf(page.extract, 450, 1000)
         : summaryOf(page.extract),
