@@ -481,7 +481,7 @@ async function geocodeName(name) {
   return data.results || [];
 }
 
-async function geocode(place) {
+export async function geocode(place) {
   const { name, regions } = splitPlace(place);
   // Try the name as given, then with fewer words from the end, since the
   // geocoder only matches place names ("salt lake City UT" finds nothing).
@@ -501,7 +501,7 @@ async function geocode(place) {
       )) ||
     // With a state or country given and no place there, a namesake elsewhere
     // (Clearfield, Pennsylvania for Clearfield, Utah) would be the wrong weather.
-    (wanted.length ? null : results[0]);
+    (wanted.length ? null : (await nearbyNamesake(results)) || results[0]);
   if (!match) return null;
   return {
     latitude: match.latitude,
@@ -509,6 +509,42 @@ async function geocode(place) {
     label: placeLabel(match.name, match.admin1, match.country_code, match.country),
     countryCode: String(match.country_code || '').toLowerCase(),
   };
+}
+
+// With no state or country given, a town that shares its name with one near
+// the visitor is the nearby one: "Clearfield" for someone near Clearfield,
+// Utah, though the geocoder lists Clearfield, Pennsylvania first. Nearby is
+// within about 100 miles, and it has to be a real town next to the first
+// result, so "Paris" is still Paris, France, not Paris, Idaho (pop. 500).
+// Only a location the visitor already shared is used: this never asks.
+async function nearbyNamesake(results) {
+  if (results.length < 2) return null;
+  const here = await knownLocation();
+  if (!here) return null;
+  const top = results[0];
+  const sameName = (r) => r.name.toLowerCase() === top.name.toLowerCase();
+  const near = results
+    .filter((r) => sameName(r) && distanceKm(here.latitude, here.longitude, r.latitude, r.longitude) <= 160)
+    .sort(
+      (a, b) =>
+        distanceKm(here.latitude, here.longitude, a.latitude, a.longitude) -
+        distanceKm(here.latitude, here.longitude, b.latitude, b.longitude)
+    )[0];
+  if (!near || near === top) return null;
+  if (top.population && (near.population || 0) * 20 < top.population) return null;
+  return near;
+}
+
+// The visitor's location if they have already let the page have it, or null.
+async function knownLocation() {
+  if (savedDeviceLocation) return savedDeviceLocation;
+  try {
+    if (!navigator.permissions || !navigator.geolocation) return null;
+    const status = await navigator.permissions.query({ name: 'geolocation' });
+    return status.state === 'granted' ? await deviceLocation() : null;
+  } catch {
+    return null;
+  }
 }
 
 // The visitor's own location, rounded to about a kilometer for the forecast
@@ -1206,7 +1242,11 @@ export function wikiSubject(question) {
   // verb found "Edison light bulb", an article on vintage-style bulbs.
   // "what is the moon made of" is about the Moon, not the article on the
   // saying "the Moon is made of green cheese".
-  const subject = (findWikiSubject(question) || '').replace(LEADING_VERB, '').replace(TRAILING_ASK, '').trim();
+  const subject = (findWikiSubject(question) || '')
+    .replace(/^(?:did|does|do)\s+(?=\S)/i, '')
+    .replace(LEADING_VERB, '')
+    .replace(TRAILING_ASK, '')
+    .trim();
   return subject && namesATopic(subject, question) ? subject : null;
 }
 
@@ -1214,7 +1254,7 @@ const LEADING_VERB =
   /^(?:invented|discovered|painted|wrote|written|built|founded|created|made|designed|composed|directed|sculpted|signed|developed|started|won|killed|shot|assassinated)\s+(?:the\s+|a\s+|an\s+)?(?=\S)/i;
 
 const TRAILING_ASK =
-  /\s+(?:made (?:of|from|out of)|composed of|known for|famous for|used for|good for|located|called|named|like|about|for)$/i;
+  /\s+(?:made (?:of|from|out of)|composed of|known for|famous for|used for|good for|located|called|named|like|about|for|(?:come |came )?from|li(?:ve|ved)|gr(?:ow|ew) up|die|died|born|invent|work|study)$/i;
 
 // Whether a subject names something to look up. "Why did it start?" (it),
 // "what year was it" (year) and "what's the best laptop" (advice) don't.
@@ -1531,8 +1571,60 @@ export function setAnswerModel({ large }) {
   answerModelIsLarge = Boolean(large);
 }
 
+// "When did Ada Lovelace die?" is answered by the dates in brackets after
+// her name: "(née Byron; 10 December 1815 – 27 November 1852)", or
+// "(born 8 June 1955)". Null when the question isn't about birth or death or
+// the first sentence gives no such dates.
+const A_DATE = /(?:\d{1,2}\s+[A-Z][a-z]+\s+\d{3,4}|[A-Z][a-z]+\s+\d{1,2},\s+\d{3,4}|\b\d{3,4}\b)(?:\s*(?:BC|BCE|AD|CE)\b)?/g;
+function lifeDatesAnswer(page, question) {
+  const asksDeath = /\b(?:die|died|death|dead)\b/i.test(question);
+  const asksBirth = /\b(?:born|birth|birthday)\b/i.test(question);
+  // The same brackets give an event's dates: "The Vietnam War (c. 1955 –
+  // 30 April 1975)" for "when did it end?".
+  const asksEnd = !asksDeath && !asksBirth && /\b(?:end|ended|finish|finished|over)\b/i.test(question);
+  const asksStart = !asksDeath && !asksBirth && !asksEnd && /\b(?:start|started|begin|began)\b/i.test(question);
+  if (!asksDeath && !asksBirth && !asksEnd && !asksStart) return null;
+  if (!/^(?:when|what\s+(?:year|day|date))\b/i.test(question.trim())) return null;
+  const first = sentencesOf(page.extract)[0] || '';
+  const bracket = (first.match(/\(([^()]*\d{3,4}[^()]*)\)/) || [])[1];
+  if (!bracket) return null;
+  // Drop old-style dates ("[O.S. February 11, 1731]") and a maiden name.
+  const plain = bracket.replace(/\[[^\]]*\]/g, '').replace(/^[^;]*;\s*/, (m) => (/\d{3,4}/.test(m) ? m : ''));
+  const name = page.title.replace(/\s*\(.*\)$/, '');
+  const living = plain.match(/\bborn\s+(.+)$/i);
+  if (living) {
+    const born = (living[1].match(A_DATE) || [])[0];
+    if (!born) return null;
+    const text = asksDeath ? `${name} was born on ${born}, and Wikipedia gives no date of death.` : `${name} was born on ${born}.`;
+    return `${text}\n\nThat's from Wikipedia's article on ${page.title}.`;
+  }
+  const sides = plain.split(/\s+[–—-]\s+/);
+  if (sides.length !== 2) return null;
+  const born = (sides[0].match(A_DATE) || []).pop();
+  const died = (sides[1].match(A_DATE) || [])[0];
+  if (!born || !died) return null;
+  if (asksEnd || asksStart) {
+    let event = first.slice(0, first.indexOf('(')).replace(/,\s*$/, '').trim();
+    // "World War II or the Second World War" is just "World War II".
+    if (/,|\bor\b/.test(event)) event = page.title.replace(/\s*\(.*\)$/, '');
+    if (!event || event.split(/\s+/).length > 8) return null;
+    const when = asksEnd ? died : born;
+    const verb = asksEnd ? 'ended' : 'began';
+    const about = /^c\.|\bcirca\b/i.test(asksEnd ? sides[1].trim() : sides[0].trim()) ? ' around' : '';
+    return `${event} ${verb}${about || (/^\d{3,4}$/.test(when) ? ' in' : ' on')} ${when}.\n\nThat's from Wikipedia's article on ${page.title}.`;
+  }
+  const text = asksDeath && asksBirth
+    ? `${name} was born on ${born} and died on ${died}.`
+    : asksDeath
+      ? `${name} died on ${died}.`
+      : `${name} was born on ${born}.`;
+  return `${text.replace(/ on (\d{3,4})\b/g, ' in $1')}\n\nThat's from Wikipedia's article on ${page.title}.`;
+}
+
 async function articleAnswer(page, subject, question) {
   if (DETAIL_QUESTION.test(question.trim())) {
+    const life = lifeDatesAnswer(page, question);
+    if (life) return { text: life };
     const found = detailAnswer(page, subject, question);
     if (found) return { text: found };
     if (/^who\b/i.test(question.trim())) {
@@ -2621,8 +2713,47 @@ const NOT_A_FOLLOW_UP = /^(you|yourself|me|us|it|that|this|them|him|her|then|now
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const tidy = (text) => text.replace(/\s+/g, ' ').trim();
 
+// "When did she die?" right after "Who was Ada Lovelace?" is about Ada
+// Lovelace: the pronoun becomes the name asked about before, so the
+// question is looked up like "When did Ada Lovelace die?". Only when the
+// question before was about a person, place or thing, and this one names
+// nothing of its own.
+const SUBJECT_PRONOUN = /\b(he|she|they|it|him|them)\b/i;
+const POSSESSIVE = /\b(his|its|their)\b/i;
+function pronounFollowUp(question, previous) {
+  const q = question.trim();
+  if (q.split(/\s+/).length > 12) return null;
+  // Only a question: "write a poem about her" is for the model, which has the
+  // conversation, and a lookup would answer it with the article instead.
+  if (!/^(?:when|where|who|whom|what|which|how|why|did|does|do|was|were|is|are|has|had|can)\b/i.test(q)) return null;
+  if (!SUBJECT_PRONOUN.test(q) && !POSSESSIVE.test(q) && !/\bher\b/i.test(q)) return null;
+  // "What time is it?" and "Is it going to rain?" use "it" for nothing in
+  // particular, and are answered on their own.
+  if (dateTimeAnswer(q)) return null;
+  if (isWeatherQuestion(q) || isSunQuestion(q) || isAlertQuestion(q) || isAirQuestion(q) || isQuakeQuestion(q)) return null;
+  if (/\b(?:is|was|will)\s+it\b[^?]*\b(?:time|day|date|year|month|now|today|tonight|tomorrow|late|early|cold|hot|warm|rain|snow|sunny)\b|\b(?:what|which)\s+(?:time|day|date|year|month)\s+is\s+it\b|\bhow\s+(?:cold|hot|warm|late|early)\s+is\s+it\b/i.test(q)) return null;
+  const prev = previous.trim();
+  if (isWeatherQuestion(prev) || isSunQuestion(prev) || isAlertQuestion(prev) || isAirQuestion(prev) || isQuakeQuestion(prev)) return null;
+  if (bookQuestion(prev) || onThisDayDate(prev) || wordFromQuestion(prev) || currencyQuestion(prev)) return null;
+  const subject = wikiSubject(prev) || bareTopic(prev);
+  if (!subject) return null;
+  let asked = q
+    .replace(POSSESSIVE, `${subject}'s`)
+    // "her" before a noun is "Ada Lovelace's"; at the end it's "Ada Lovelace".
+    .replace(/\bher\b(?=\s+[a-z])/i, `${subject}'s`)
+    .replace(/\bher\b/i, subject)
+    .replace(SUBJECT_PRONOUN, subject);
+  if (asked === q) return null;
+  // A question that names its own subject isn't about the one before.
+  const own = wikiSubject(q) || bareTopic(q);
+  if (own && !SUBJECT_PRONOUN.test(own) && !POSSESSIVE.test(own) && !/\bher\b/i.test(own)) return null;
+  return asked;
+}
+
 export function followUpQuestion(question, previous) {
   if (!previous) return null;
+  const aboutSame = pronounFollowUp(question, previous);
+  if (aboutSame) return aboutSame;
   const match = question.trim().match(FOLLOW_UP);
   if (!match) return null;
   const more = match[1].trim();
