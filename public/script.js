@@ -962,8 +962,9 @@ class ChatBot {
       if (!latest || latest === ASSET_VERSION) return;
       const key = 'ai-assistant-reloaded-for';
       if (sessionStorage.getItem(key) === latest) return;
-      // Only while nothing has been asked since the page opened.
-      if (this.askedSinceOpen) return;
+      // Only while nothing has been asked since the page opened, and nothing
+      // is typed in the message box, so a question being written isn't lost.
+      if (this.askedSinceOpen || this.messageInput.value.trim()) return;
       sessionStorage.setItem(key, latest);
       window.location.reload();
     } catch {
