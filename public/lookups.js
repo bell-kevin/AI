@@ -1550,7 +1550,10 @@ async function articleAnswer(page, subject, question) {
   if (CAUSE_HINT.test(opening)) return { text: opening };
   const section = await articleSection(page.title, ['causes', 'origins', 'background', 'prelude', 'history']);
   if (!section) return { text: opening };
-  const inSection = causeSentences(section.text, true) || summaryOf(section.text, 300, 800);
+  // Only a sentence that names a cause: one that merely says "led to" can
+  // come from deep in the section and read out of place, so otherwise the
+  // section's own opening.
+  const inSection = causeSentences(section.text) || summaryOf(section.text, 300, 800);
   return {
     text: `${first}\n\n${inSection}\n\n${fromSectionLine(page.title, section.name)}`,
     fromSection: section.name,
@@ -1578,12 +1581,10 @@ function sentencesOf(extract) {
 }
 
 // The first sentence that names a cause and the one after it ("Tensions in
-// the Balkans reached a breaking point..."), or null. With hints, a sentence
-// that only says "because" or "led to" counts when none names a cause.
-function causeSentences(extract, hints = false) {
+// the Balkans reached a breaking point..."), or null.
+function causeSentences(extract) {
   const sentences = sentencesOf(extract);
-  let at = sentences.findIndex((sentence) => CAUSE_SENTENCE.test(sentence));
-  if (at < 0 && hints) at = sentences.findIndex((sentence) => CAUSE_HINT.test(sentence));
+  const at = sentences.findIndex((sentence) => CAUSE_SENTENCE.test(sentence));
   if (at < 0) return null;
   const two = `${sentences[at]} ${sentences[at + 1] || ''}`.trim();
   return two.length <= 700 ? two : sentences[at];
