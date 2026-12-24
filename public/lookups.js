@@ -1342,7 +1342,7 @@ export function articleMatches(subject, title, extract) {
 const EXPLAIN_QUESTION = /^(?:please\s+|can you\s+)?(?:explain|describe|tell me about|why|how)\b|\b(cause|causes|caused|reason|reasons|problems?|issues?|history|significance|effects?|impacts?|consequences?|led to|started|start|began|begin|triggered)\b|\babout(?:\s+what)?\s*\??$|\bwhy\b/i;
 
 const DETAIL_QUESTION =
-  /^(?:how\s+(?:many|much|old|tall|big|long|far|deep|high|fast)|when|where|which|whose|did|does|do|is|are|was|were|can|could|will|would|has|have|had)\b/i;
+  /^(?:who\s+(?:invented|discovered|painted|founded|built|designed|composed|developed)\b|how\s+(?:many|much|old|tall|big|long|far|deep|high|fast)|when|where|which|whose|did|does|do|is|are|was|were|can|could|will|would|has|have|had)\b/i;
 
 // Words a sentence can use for what was asked: "died" is also "dead",
 // "deaths", "killed" and "casualties".
@@ -1358,6 +1358,14 @@ const SAME_MEANING = [
   ['fought', 'served', 'soldiers', 'troops'],
   ['start', 'started', 'began', 'begin', 'beginning', 'broke'],
   ['end', 'ended', 'ending', 'surrendered'],
+  ['discover', 'discovered', 'discovery', 'discoverer'],
+  ['invent', 'invented', 'invention', 'inventor', 'invents'],
+  ['paint', 'painted', 'painting', 'painter'],
+  ['found', 'founded', 'founder', 'founding'],
+  ['build', 'built', 'builder', 'constructed'],
+  ['design', 'designed', 'designer'],
+  ['compose', 'composed', 'composer'],
+  ['develop', 'developed', 'developer'],
 ];
 // "How many people died" asks about deaths, so "people" doesn't have to be there.
 const DETAIL_STOPWORDS = new Set([
@@ -1482,8 +1490,8 @@ async function wikipediaArticle(subject, question = '', { exact = false } = {}) 
     // what it reads: asked about the Civil War's cause, the 0.8B had the
     // Union fighting to keep slavery.
     // A question after one detail ("How many died in the Civil War?") gets the
-    // article's sentence that says it, when one plainly does; otherwise it
-    // goes to the model.
+    // article's sentence that says it, when one plainly does; otherwise the
+    // article's opening.
     answer: DETAIL_QUESTION.test(question.trim())
       ? // With no sentence that plainly answers it, the article's opening, so
         // the small model doesn't retell it: asked when the Berlin Wall fell,
