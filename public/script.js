@@ -16,7 +16,7 @@ const SYSTEM_PROMPT =
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
 // Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-24c';
+const ASSET_VERSION = '2026-12-24d';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
@@ -879,6 +879,11 @@ class ChatBot {
     this.messageHistory = [];
     this.isTyping = false;
     this.restoreConversation();
+    // Known early, so a browser that will use slow mode's 0.8B gets the same
+    // answers from the facts before the model has loaded.
+    canUseGpu().then((ok) => {
+      this.noGpu = !ok;
+    });
     this.checkForNewVersion();
     this.loadIfSaved();
   }
@@ -1102,10 +1107,11 @@ class ChatBot {
       this.handleInputChange();
       this.autoResizeTextarea();
       const early = await this.lookUp(message).catch(() => null);
-      if (early && early.quickAnswer && this.waitingForModel) {
+      const instant = this.instantAnswer(early);
+      if (instant && this.waitingForModel) {
         this.addMessage(message, 'user');
         this.remember({ sender: 'user', text: message });
-        this.showQuickAnswer(message, early);
+        this.showQuickAnswer(message, instant);
         this.keepTypingIndicatorLast();
         return;
       }
@@ -1154,9 +1160,10 @@ class ChatBot {
       {
         const early = await lookup;
         if (!stillCurrent()) return;
-        if (early.quickAnswer) {
+        const instant = this.instantAnswer(early);
+        if (instant) {
           this.hideTypingIndicator();
-          this.showQuickAnswer(message, early);
+          this.showQuickAnswer(message, instant);
           this.isTyping = false;
           this.handleInputChange();
           return;
@@ -1245,7 +1252,13 @@ class ChatBot {
   async lookUp(message) {
     try {
       const lookups = await import(LOOKUPS_URL);
-      return await lookups.lookUp(message);
+      // "What about tomorrow?" after a weather question is looked up as the
+      // weather for tomorrow.
+      const asked = lookups.followUpQuestion(message, this.lastLookupQuestion) || message;
+      const found = await lookups.lookUp(asked);
+      this.lastLookupQuestion =
+        found.quickAnswer || found.readyAnswer || found.calculation || found.sources.length ? asked : null;
+      return found;
     } catch (err) {
       console.warn('Lookups unavailable', err);
       return { facts: [], sources: [], calculation: null, quickAnswer: null };
@@ -1756,6 +1769,24 @@ class ChatBot {
   }
 
   // Let go of the question that's waiting for the model, for a newer one.
+  // Whether answers come from the small 0.8B model: on DuckDuckGo and other
+  // in-app browsers, in slow mode, or once the 0.8B is what loaded.
+  usesSmallModel() {
+    if (this.model) return this.model !== MODELS.large;
+    return IN_APP_BROWSER || FORCE_SLOW_MODE || this.noGpu === true;
+  }
+
+  // The lookup with an answer to show right away, or null. The small model
+  // garbles what it reads (asked why the Civil War started, it had the Union
+  // fighting to keep slavery), so with it, any question the lookups found
+  // facts for is answered with those facts as they are.
+  instantAnswer(lookup) {
+    if (!lookup) return null;
+    if (lookup.quickAnswer) return lookup;
+    if (lookup.readyAnswer && this.usesSmallModel()) return { ...lookup, quickAnswer: lookup.readyAnswer };
+    return null;
+  }
+
   showQuickAnswer(message, lookup) {
     const bubble = this.addMessage('', 'bot');
     bubble.innerHTML = renderMarkdown(lookup.quickAnswer);
