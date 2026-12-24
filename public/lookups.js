@@ -1392,9 +1392,13 @@ function detailAnswer(page, subject, question) {
   const sentences = ends.map((end, i) => text.slice(i ? ends[i - 1] : 0, end).trim());
   let best = null;
   let bestScore = 0;
+  // "Who discovered penicillin?" needs a person's name in the sentence, not
+  // just "discovered": a first and last name, after the sentence's first word.
+  const needsName = /^who\b/i.test(question.trim());
   for (const sentence of sentences) {
     const lower = ` ${sentence.toLowerCase()} `;
     if (needsNumber && !/\d/.test(sentence)) continue;
+    if (needsName && !/\s[A-Z][a-z]+(?:\s+[A-Z]\.)*\s+[A-Z][a-z]+/.test(sentence.replace(/^\S+/, ''))) continue;
     const score = wanted.filter((group) => group.some((w) => new RegExp(`\\b${w}`).test(lower))).length;
     if (score > bestScore) {
       best = sentence.trim();
