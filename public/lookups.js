@@ -1191,6 +1191,8 @@ export function wikiSubject(question) {
     /^how\s+(?:old|tall|big|long|far|many \w+|much \w+)\s+(?:is|was|are|were|does|did)\s+(?:the\s+)?(.+)$/i,
     /^(?:who|what|which|when|where)\s+(.+)$/i,
   ];
+  // "What about 20?" with nothing to follow up on isn't a topic.
+  if (/^(?:what|how)\s+about\s+(?![a-z])/i.test(q)) return null;
   for (const pattern of patterns) {
     const match = q.match(pattern);
     if (match) {
