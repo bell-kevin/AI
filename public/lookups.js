@@ -1579,7 +1579,11 @@ const A_DATE = /(?:\d{1,2}\s+[A-Z][a-z]+\s+\d{3,4}|[A-Z][a-z]+\s+\d{1,2},\s+\d{3
 function lifeDatesAnswer(page, question) {
   const asksDeath = /\b(?:die|died|death|dead)\b/i.test(question);
   const asksBirth = /\b(?:born|birth|birthday)\b/i.test(question);
-  if (!asksDeath && !asksBirth) return null;
+  // The same brackets give an event's dates: "The Vietnam War (c. 1955 –
+  // 30 April 1975)" for "when did it end?".
+  const asksEnd = !asksDeath && !asksBirth && /\b(?:end|ended|finish|finished|over)\b/i.test(question);
+  const asksStart = !asksDeath && !asksBirth && !asksEnd && /\b(?:start|started|begin|began)\b/i.test(question);
+  if (!asksDeath && !asksBirth && !asksEnd && !asksStart) return null;
   if (!/^(?:when|what\s+(?:year|day|date))\b/i.test(question.trim())) return null;
   const first = sentencesOf(page.extract)[0] || '';
   const bracket = (first.match(/\(([^()]*\d{3,4}[^()]*)\)/) || [])[1];
@@ -1599,6 +1603,16 @@ function lifeDatesAnswer(page, question) {
   const born = (sides[0].match(A_DATE) || []).pop();
   const died = (sides[1].match(A_DATE) || [])[0];
   if (!born || !died) return null;
+  if (asksEnd || asksStart) {
+    let event = first.slice(0, first.indexOf('(')).replace(/,\s*$/, '').trim();
+    // "World War II or the Second World War" is just "World War II".
+    if (/,|\bor\b/.test(event)) event = page.title.replace(/\s*\(.*\)$/, '');
+    if (!event || event.split(/\s+/).length > 8) return null;
+    const when = asksEnd ? died : born;
+    const verb = asksEnd ? 'ended' : 'began';
+    const about = /^c\.|\bcirca\b/i.test(asksEnd ? sides[1].trim() : sides[0].trim()) ? ' around' : '';
+    return `${event} ${verb}${about || (/^\d{3,4}$/.test(when) ? ' in' : ' on')} ${when}.\n\nThat's from Wikipedia's article on ${page.title}.`;
+  }
   const text = asksDeath && asksBirth
     ? `${name} was born on ${born} and died on ${died}.`
     : asksDeath
