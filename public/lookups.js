@@ -1204,12 +1204,17 @@ export function wikiSubject(question) {
   if (SMALL_TALK.test(question.trim().replace(/[?.!]+$/, ''))) return null;
   // "who invented the light bulb" is about the light bulb: a search with the
   // verb found "Edison light bulb", an article on vintage-style bulbs.
-  const subject = (findWikiSubject(question) || '').replace(LEADING_VERB, '').trim();
+  // "what is the moon made of" is about the Moon, not the article on the
+  // saying "the Moon is made of green cheese".
+  const subject = (findWikiSubject(question) || '').replace(LEADING_VERB, '').replace(TRAILING_ASK, '').trim();
   return subject && namesATopic(subject, question) ? subject : null;
 }
 
 const LEADING_VERB =
   /^(?:invented|discovered|painted|wrote|written|built|founded|created|made|designed|composed|directed|sculpted|signed|developed|started|won|killed|shot|assassinated)\s+(?:the\s+|a\s+|an\s+)?(?=\S)/i;
+
+const TRAILING_ASK =
+  /\s+(?:made (?:of|from|out of)|composed of|known for|famous for|used for|good for|located|called|named|like|about|for)$/i;
 
 // Whether a subject names something to look up. "Why did it start?" (it),
 // "what year was it" (year) and "what's the best laptop" (advice) don't.
@@ -1334,7 +1339,7 @@ export function articleMatches(subject, title, extract) {
 
 // "Explain the civil war" or "Why did Rome fall?" needs more than a summary
 // line, or the model fills the gaps from memory and can get them wrong.
-const EXPLAIN_QUESTION = /^(?:please\s+|can you\s+)?(?:explain|describe|tell me about|why|how)\b|\b(cause|causes|caused|reason|reasons|problems?|issues?|history|significance|effects?|impacts?|consequences?|led to|started|start|began|begin|triggered)\b|\babout(?:\s+what)?\s*\??$/i;
+const EXPLAIN_QUESTION = /^(?:please\s+|can you\s+)?(?:explain|describe|tell me about|why|how)\b|\b(cause|causes|caused|reason|reasons|problems?|issues?|history|significance|effects?|impacts?|consequences?|led to|started|start|began|begin|triggered)\b|\babout(?:\s+what)?\s*\??$|\bwhy\b/i;
 
 const DETAIL_QUESTION =
   /^(?:how\s+(?:many|much|old|tall|big|long|far|deep|high|fast)|when|where|which|whose|did|does|do|is|are|was|were|can|could|will|would|has|have|had)\b/i;
