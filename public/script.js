@@ -16,7 +16,7 @@ const SYSTEM_PROMPT =
   'answer from them. If you are not sure of something, say you are not sure instead of guessing.';
 // Wikipedia, weather, dictionary, date and math lookups (see lookups.js).
 // Same version as in index.html, so a phone with older cached files gets the new ones.
-const ASSET_VERSION = '2026-12-24i';
+const ASSET_VERSION = '2026-12-24j';
 const LOOKUPS_URL = new URL(`lookups.js?v=${ASSET_VERSION}`, window.location.href).href;
 // Greedy decoding: temperature 0 makes the model always pick its most likely
 // next word, so the same question gets the same answer. The model files
@@ -1180,6 +1180,18 @@ class ChatBot {
       }
       const engine = await this.loadEngine();
       if (!stillCurrent()) return;
+      // A browser that fell back from the 2B to the 0.8B is only known once a
+      // model has loaded, so check again for an answer from the facts.
+      {
+        const instant = this.instantAnswer(await lookup);
+        if (instant) {
+          this.hideTypingIndicator();
+          this.showQuickAnswer(message, instant);
+          this.isTyping = false;
+          this.handleInputChange();
+          return;
+        }
+      }
       const { facts, sources, calculation } = await lookup;
       const messages = [
         { role: 'system', content: SYSTEM_PROMPT },
@@ -1999,6 +2011,8 @@ class ChatBot {
       this.messages.innerHTML = '';
       this.messageHistory = [];
       this.chatHistory = [];
+      // A follow-up after clearing starts fresh.
+      this.lastLookupQuestion = null;
       this.forgetConversation();
       this.messagesContainer.classList.remove('visible');
       this.welcomeSection.classList.remove('hidden');
